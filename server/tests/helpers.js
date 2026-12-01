@@ -54,7 +54,7 @@ export async function mkRestaurant(prefix, name = `Resto ${prefix}`, zone = 'Zon
 export async function mkRule(prefix, zone, primary, backup) {
   return RoutingRule.create({ prefix, zone, primaryOfficer: primary._id, backupOfficer: backup._id, active: true });
 }
-export const body = (restaurant, extra = {}) => ({ restaurant: String(restaurant._id), description: `The food had a glass piece ${Math.random().toString(36).slice(2)}`, ...extra });
+export const body = (restaurant, extra = {}) => ({ incidentAt: new Date(Date.now() - 60000).toISOString(), restaurant: String(restaurant._id), description: `The food had a glass piece ${Math.random().toString(36).slice(2)}`, ...extra });
 export async function backdate(complaintId, hours) {
   await Complaint.collection.updateOne({ complaintId }, { $set: { createdAt: new Date(Date.now() - hours * 3600000) } });
 }

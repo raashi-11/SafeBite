@@ -12,7 +12,7 @@ export async function notify(userId, title, message, link = '') {
     if (io) {
       const u = await User.findById(userId).select('active tokenVersion');
       for (const socket of await io.in(userRoom(userId)).fetchSockets()) {
-        if (!u?.active || (socket.data.version || 0) !== (u.tokenVersion || 0)) socket.disconnect(true);
+        if (Date.now() >= socket.data.expiresAt || !u?.active || (socket.data.version || 0) !== (u.tokenVersion || 0)) socket.disconnect(true);
         else socket.emit('notification', n);
       }
     }

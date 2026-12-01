@@ -59,14 +59,13 @@ r.post('/', allow('admin'), asyncHandler(async (req, res) => {
   if (typeof b.prefix !== 'string' || !/^[A-Za-z]{3}$/.test(b.prefix)) throw bad('Prefix must be exactly three letters');
   const data = { ...pick(b, ADMIN_EDITABLE), prefix: b.prefix.toUpperCase() };
   if (!data.name) throw bad('Name is required');
-  let manager;
-  {
-    manager = { name: v.text(b.managerName, { label: 'Manager name', min: 2, max: 100, required: true }), email: v.email(b.managerEmail), password: await bcrypt.hash(v.password(b.managerPassword), bcryptRounds()), role: 'restaurant' };
-  }
+  const manager = { name: v.text(b.managerName, { label: 'Manager name', min: 2, max: 100, required: true }), email: v.email(b.managerEmail), password: await bcrypt.hash(v.password(b.managerPassword), bcryptRounds()), role: 'restaurant' };
   let rest, owner;
   try {
     rest = await Restaurant.create(data);
-    if (manager) { owner = await User.create({ ...manager, restaurant: rest._id }); rest.owner = owner._id; await rest.save(); }
+    owner = await User.create({ ...manager, restaurant: rest._id });
+    rest.owner = owner._id;
+    await rest.save();
   } catch (e) {
     if (owner) await User.deleteOne({ _id: owner._id });
     if (rest) await Restaurant.deleteOne({ _id: rest._id });

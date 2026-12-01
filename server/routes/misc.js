@@ -8,7 +8,7 @@ import { validateComplaintId, classify, priorityDecision } from '../utils/rules.
 import { uploadsConfigured, uploadImage, sniffImage, ALLOWED_TYPES, MAX_BYTES } from '../services/uploads.js';
 import mongoose from 'mongoose';
 import path from 'node:path';
-import { localUploadDir } from '../services/uploads.js';
+import { cloudBytes, localUploadDir } from '../services/uploads.js';
 
 export const notifications = Router();
 notifications.use(protect);
@@ -55,7 +55,7 @@ uploads.post('/', (req, res, next) => {
     const stored = await uploadImage(f, `safebite/${req.query.purpose}`);
     const id = new mongoose.Types.ObjectId();
     const record = await Upload.create({ _id: id, owner: req.user._id, purpose: req.query.purpose, ...stored,
-      url: stored.url || `/api/uploads/files/${id}`, mime: f.mimetype, size: f.size });
+      url: `/api/uploads/files/${id}`, mime: f.mimetype, size: f.size });
     out.push({ id: record._id, url: record.url, mime: record.mime, size: record.size, publicId: record.publicId });
   }
   res.status(201).json({ files: out });
@@ -64,7 +64,7 @@ uploads.post('/', (req, res, next) => {
 uploads.get('/files/:id', asyncHandler(async (req, res) => {
   v.reqId(req.params.id, 'upload id');
   const file = await Upload.findById(req.params.id);
-  if (!file?.filename) throw new HttpError(404, 'Image not found');
+  if (!file) throw new HttpError(404, 'Image not found');
   let authorised = req.user.role === 'admin' || String(file.owner) === String(req.user._id);
   if (!authorised && file.complaint) {
     const match = req.user.role === 'consumer' ? { consumer: req.user._id } : req.user.role === 'restaurant' ? { restaurant: req.user.restaurant } : { assignedOfficer: req.user._id };
@@ -72,6 +72,7 @@ uploads.get('/files/:id', asyncHandler(async (req, res) => {
   }
   if (!authorised) throw new HttpError(403, 'You do not have access to this image');
   res.set({ 'Content-Type': file.mime, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  if (!file.filename) return res.send(await cloudBytes(file));
   res.sendFile(path.join(localUploadDir(), path.basename(file.filename)));
 }));
 

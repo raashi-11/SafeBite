@@ -109,6 +109,7 @@ export function NewComplaint() {
   const sel = (rests.data || []).find((r) => r._id === f.restaurant);
   const submit = async (e) => {
     e.preventDefault(); const er = {};
+    if (!f.incidentAt) er.incidentAt = 'Enter the incident date and time';
     if (!f.restaurant) er.restaurant = 'Choose a restaurant'; if (f.description.trim().length < 10) er.description = 'Describe the issue in at least 10 characters';
     if (f.manualId && f.complaintId && !vid?.valid) er.complaintId = vid?.reason || 'Enter a valid complaint ID';
     setErr(er); setMsg(''); if (Object.keys(er).length) return;
@@ -133,7 +134,7 @@ export function NewComplaint() {
         {msg && <Alert type="error">{msg}</Alert>}
         <Field id="rest" label="Restaurant" error={err.restaurant}>{rests.loading ? <Skeleton rows={1} /> : <select id="rest" value={f.restaurant} onChange={set('restaurant')}><option value="">Select a restaurant</option>{(rests.data || []).map((r) => <option key={r._id} value={r._id}>{r.name} ({r.prefix}){r.city ? ` - ${r.city}` : ''}</option>)}</select>}</Field>
         {rests.error && <ErrorBox message={rests.error} onRetry={rests.reload} />}
-        <Field id="incident" label="Incident date and time"><input id="incident" type="datetime-local" value={f.incidentAt} onChange={set('incidentAt')} /></Field>
+        <Field id="incident" label="Incident date and time" error={err.incidentAt}><input id="incident" type="datetime-local" value={f.incidentAt} onChange={set('incidentAt')} /></Field>
         <Field id="suggested" label="Suggested category (optional)" hint="The system validates the suggestion against your description."><select id="suggested" value={f.suggestedCategory} onChange={set('suggestedCategory')}><option value="">Let the system classify</option>{CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></Field>
         <Field id="desc" label="What happened?" error={err.description} hint={`${f.description.length}/2000 characters`}><textarea id="desc" rows={5} maxLength={2000} value={f.description} onChange={set('description')} placeholder="e.g. I found a piece of glass in my soup" /></Field>
         {cls && <div className="preview" aria-live="polite"><strong>Preview:</strong> {cls.category}{cls.manualReview ? ' - will go to manual review' : ''} · <PriorityBadge priority={cls.priority} />{cls.conflict && <span className="muted"> · multiple categories matched; highest risk applies</span>}</div>}
@@ -189,6 +190,7 @@ export function ComplaintDetail() {
         <div className="stack">
           {(role === 'admin' || (role === 'officer' && c.status !== 'Escalated')) && open && <StatusForm c={c} onDone={reload} />}
           {(role === 'officer' || role === 'admin') && ['Assigned', 'In Progress', 'Information Requested', 'Awaiting Restaurant Response', 'Under Review'].includes(c.status) && <InspectionForm c={c} onDone={reload} />}
+          {(role === 'officer' || role === 'admin') && open && !['Pending', 'Escalated'].includes(c.status) && <InvestigationNote c={c} onDone={reload} />}
           {(role === 'officer' || role === 'admin') && open && <PriorityForm c={c} onDone={reload} />}
           {c.priorityHistory?.length > 0 && <Card title="Priority history"><ol className="timeline">{c.priorityHistory.map((h, i) => <li key={i}><strong>{h.from ? `P${h.from} → ` : ''}P{h.to}</strong><span>{h.reason}</span><small>{fmtDate(h.at)}</small></li>)}</ol></Card>}
           {role === 'admin' && open && <AssignForm c={c} onDone={reload} />}
@@ -206,6 +208,19 @@ function useAction(onDone, okMsg) {
   const toast = useToast(); const [busy, setBusy] = useState(false); const [msg, setMsg] = useState('');
   const run = async (fn) => { setBusy(true); setMsg(''); try { await fn(); toast.success(okMsg); await onDone(); return true; } catch (e) { setMsg(errMsg(e)); return false; } finally { setBusy(false); } };
   return { busy, msg, run };
+}
+
+function InvestigationNote({ c, onDone }) {
+  const [note, setNote] = useState('');
+  const { busy, msg, run } = useAction(onDone, 'Investigation note added');
+  return <Card title="Investigation notes"><form onSubmit={e => {
+    e.preventDefault();
+    run(() => api.post(`/complaints/${c._id}/notes`, { note }));
+  }}>
+    {msg && <Alert type="error">{msg}</Alert>}
+    <Field id="investigation-note" label="Note for the complaint history"><textarea id="investigation-note" minLength={5} maxLength={1000} required value={note} onChange={e => setNote(e.target.value)} /></Field>
+    <Button type="submit" loading={busy}>Add note</Button>
+  </form></Card>;
 }
 
 function StatusForm({ c, onDone }) {

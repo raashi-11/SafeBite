@@ -1,3 +1,4 @@
+import { v2 as cloudinary } from 'cloudinary';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -27,19 +28,26 @@ export function isTrustedImageUrl(u) {
   } catch { return false; }
 }
 
-async function cloudinaryUpload(file, folder) {
+function cloudOptions() {
   const { cloud, key, secret } = cfg();
-  const timestamp = Math.floor(Date.now() / 1000);
-  const params = { folder, timestamp };
-  const toSign = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&');
-  const signature = crypto.createHash('sha1').update(toSign + secret).digest('hex');
-  const form = new FormData();
-  form.append('file', new Blob([file.buffer], { type: file.mimetype }), 'upload');
-  form.append('api_key', key); form.append('timestamp', String(timestamp)); form.append('folder', folder); form.append('signature', signature);
-  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/image/upload`, { method: 'POST', body: form });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.secure_url) throw new HttpError(502, 'Image storage rejected the upload');
-  return { url: body.secure_url, publicId: body.public_id };
+  return { cloud_name: cloud, api_key: key, api_secret: secret, secure: true, type: 'authenticated' };
+}
+
+async function cloudinaryUpload(file, folder) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({ ...cloudOptions(), folder }, (error, result) => {
+      if (error) return reject(new HttpError(502, 'Image storage rejected the upload'));
+      resolve({ publicId: result.public_id, format: result.format });
+    });
+    stream.end(file.buffer);
+  });
+}
+
+export async function cloudBytes(file) {
+  const url = cloudinary.url(file.publicId, { ...cloudOptions(), sign_url: true, format: file.format });
+  const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new HttpError(502, 'Evidence storage is unavailable');
+  return Buffer.from(await response.arrayBuffer());
 }
 
 async function storageUpload(file, folder) {

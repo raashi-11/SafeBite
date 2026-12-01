@@ -52,8 +52,8 @@ describe('image upload endpoints and trusted image URLs', { skip: up ? false : '
     it('uploads valid images for the right role/purpose and returns hosted URLs', async () => {
       const r = await post(c.token, 'complaint', [PNG, JPG].map((b, i) => b), 'image/png');
       assert.equal(r.status, 400, 'JPEG bytes labelled as PNG are rejected');
-      const ok = await post(c.token, 'complaint', [PNG]); assert.equal(ok.status, 201); assert.match(ok.body.files[0].url, /^https:\/\/res\.cloudinary\.com\/democloud\//);
-      const insp = await post(off.token, 'inspection', [PNG]); assert.equal(insp.status, 201); assert.match(insp.body.files[0].url, /safebite_inspection/);
+      const ok = await post(c.token, 'complaint', [PNG]); assert.equal(ok.status, 201); assert.match(ok.body.files[0].url, /^\/api\/uploads\/files\/[a-f0-9]{24}$/);
+      const insp = await post(off.token, 'inspection', [PNG]); assert.equal(insp.status, 201); assert.match(insp.body.files[0].publicId, /safebite\/inspection/);
     });
     it('enforces role-vs-purpose, auth, type, content, size, count and purpose validation', async () => {
       assert.equal((await post(c.token, 'inspection', [PNG])).status, 403); assert.equal((await post(off.token, 'complaint', [PNG])).status, 403);

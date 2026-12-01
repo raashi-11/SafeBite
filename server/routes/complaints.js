@@ -53,7 +53,8 @@ r.post('/', allow('consumer'), asyncHandler(async (req, res) => {
   const description = v.text(b.description, { label: 'Description', min: 10, max: 2000, required: true });
   const images = await imageList(b.images, 'Images', req, 'complaint');
   const incidentAt = v.dateInput(b.incidentAt, 'Incident date/time');
-  if (incidentAt && +incidentAt > Date.now()) throw bad('Incident date/time cannot be in the future');
+  if (!incidentAt) throw bad('Incident date and time is required');
+  if (+incidentAt > Date.now()) throw bad('Incident date/time cannot be in the future');
   const suggestedCategory = v.oneOf(b.suggestedCategory, CATEGORIES, 'Suggested category');
 
   let complaintId = b.complaintId;
@@ -87,7 +88,7 @@ r.post('/', allow('consumer'), asyncHandler(async (req, res) => {
   await logActivity(req.user, 'submitted', 'Complaint', c._id, complaintId);
   await notify(req.user._id, 'Complaint received', `${complaintId} was submitted successfully`, `/complaints/${c._id}`);
   await notifyRestaurant(rest._id, 'New complaint received', `${complaintId} was filed against ${rest.name}`, `/complaints/${c._id}`);
-  res.status(201).json({ complaint: c, classification: cl, assignment: { decision: assignment.decision, note: assignment.note, officer: assignment.officer ? { name: assignment.officer.name, officerCode: assignment.officer.officerCode } : null } });
+  res.status(201).json({ complaint: assignment.complaint, classification: cl, assignment: { decision: assignment.decision, note: assignment.note, officer: assignment.officer ? { name: assignment.officer.name, officerCode: assignment.officer.officerCode } : null } });
 }));
 
 // ---------- list / search / filter / paginate ----------
@@ -129,7 +130,10 @@ r.get('/:id', asyncHandler(async (req, res) => {
     Inspection.find({ complaint: c._id }).populate('officer', 'name officerCode').sort({ createdAt: -1 }).lean(),
     req.user.role === 'admin' || req.user.role === 'officer' ? Assignment.find({ complaint: c._id }).populate('officer', 'name officerCode').sort({ createdAt: 1 }).lean() : [],
   ]);
-  if (req.user.role === 'restaurant') delete full.consumer; // consumer identity is not shared with the restaurant
+  if (req.user.role === 'restaurant') {
+    delete full.consumer;
+    for (const event of full.history) if (event.by?.role === 'consumer') delete event.by;
+  } // consumer identity is not shared with the restaurant
   if (req.user.role === 'consumer') delete full.matched;
   res.json({ complaint: full, inspections, assignments });
 }));
@@ -166,6 +170,16 @@ r.patch('/:id/status', allow('officer', 'admin'), asyncHandler(async (req, res) 
   }
   await logActivity(req.user, 'status_updated', 'Complaint', c._id, `${c.complaintId} -> ${status}`);
   res.json(c);
+}));
+
+r.post('/:id/notes', allow('officer', 'admin'), asyncHandler(async (req, res) => {
+  const c = await load(req);
+  if (!ACTIVE_STATUSES.includes(c.status) || c.status === 'Escalated') throw bad('Investigation notes require an active investigation');
+  const note = v.text(req.body?.note, { label: 'Investigation note', min: 5, max: 1000, required: true });
+  c.history.push({ status: c.status, note, by: req.user._id });
+  await c.save();
+  await logActivity(req.user, 'investigation_note', 'Complaint', c._id, c.complaintId);
+  res.status(201).json({ message: 'Investigation note added' });
 }));
 
 r.patch('/:id/priority', allow('officer', 'admin'), asyncHandler(async (req, res) => {
@@ -218,7 +232,7 @@ r.patch('/:id/response', allow('restaurant'), asyncHandler(async (req, res) => {
   const evidence = await imageList(req.body?.evidence, 'Evidence', req, 'corrective', c._id);
   c.restaurantResponse = response; c.correctiveAction = correctiveAction; c.correctiveEvidence = evidence; c.respondedAt = new Date();
   c.responseHistory.push({ response, correctiveAction, evidence, by: req.user._id });
-  c.attachments.push(...await attachFiles(evidence, c._id));
+  c.attachments.addToSet(...await attachFiles(evidence, c._id));
   if (c.status === 'Awaiting Restaurant Response') c.status = 'Under Review';
   c.history.push({ status: c.status, note: `Restaurant responded${correctiveAction ? ' with corrective action' : ''}`, by: req.user._id });
   await c.save();

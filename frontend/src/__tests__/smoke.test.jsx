@@ -20,6 +20,7 @@ const routes = {
   '/admin/users': () => page([{ _id: 'u1', name: 'Asha', email: 'a@x.test', role: 'consumer', active: true, createdAt: new Date().toISOString() }]),
   '/admin/officers': () => [officer],
   '/admin/routing': () => ({ routes: [{ _id: 'rr1', prefix: 'ABC', zone: 'Zone 1', active: true, primaryOfficer: officer, backupOfficer: { ...officer, _id: 'o2', officerCode: 'FSO-05', name: 'Backup' } }], officers: [officer] }),
+  '/admin/regions': () => ({ items: [], suggested: ['Mysuru'] }),
   '/admin/queue': () => ({ items: [{ ...complaint, status: 'Pending', effectivePriority: 1, aged: true, assignmentNote: 'No eligible officer' }] }),
   '/admin/activity': () => page([{ _id: 'a1', action: 'created', entity: 'Restaurant', details: 'ABC', createdAt: new Date().toISOString(), actor: { name: 'Admin', role: 'admin' } }]),
 };

@@ -20,13 +20,14 @@ export function AuthProvider({ children }) {
   useEffect(() => { const h = () => setUser(null); window.addEventListener('safebite:logout', h); return () => window.removeEventListener('safebite:logout', h); }, []);
 
   const refreshUnread = useCallback(() => api.get('/notifications?limit=1').then((r) => setUnread(r.data.unread)).catch(() => {}), []);
+  const token = getToken();
   useEffect(() => {
     if (!user) { setUnread(0); return undefined; }
     refreshUnread();
-    const socket = io(API_BASE || undefined, { auth: { token: getToken() }, transports: ['websocket', 'polling'] });
+    const socket = io(API_BASE || undefined, { auth: { token }, transports: ['websocket', 'polling'] });
     socket.on('notification', (n) => { setUnread((c) => c + 1); toast.info(`${n.title}: ${n.message}`); window.dispatchEvent(new CustomEvent('safebite:notification', { detail: n })); });
     return () => socket.close();
-  }, [user?.id || user?._id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user?.id || user?._id, token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const login = async (email, password) => { const { data } = await api.post('/auth/login', { email, password }); setToken(data.token); return refresh(); };
   const register = async (payload) => { const { data } = await api.post('/auth/register', payload); setToken(data.token); return refresh(); };

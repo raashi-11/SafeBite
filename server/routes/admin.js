@@ -6,7 +6,7 @@ import { asyncHandler, bad, HttpError } from '../utils/http.js';
 import * as v from '../utils/validate.js';
 import { escapeRegex } from '../utils/rules.js';
 import { bcryptRounds } from '../config/env.js';
-import { logActivity } from '../services/notify.js';
+import { logActivity, notify } from '../services/notify.js';
 import { dispatchQueue, queuedComplaints, effectivePriority, officerLoad } from '../services/routing.js';
 
 const r = Router();
@@ -16,7 +16,7 @@ r.get('/regions', asyncHandler(async (_req, res) => {
   res.json({ items: await Region.find().sort('name'), suggested: DEFAULT_REGIONS });
 }));
 r.post('/regions', asyncHandler(async (req, res) => {
-  const name = v.text(req.body?.name, { label: 'Region name', min: 2, max: 80, required: true });
+  const name = v.text(req.body?.name, { label: 'Region name', min: 2, max: 40, required: true });
   const region = await Region.create({ name });
   await logActivity(req.user, 'region_created', 'Region', region._id, name);
   res.status(201).json(region);
@@ -55,10 +55,22 @@ r.patch('/users/:id', asyncHandler(async (req, res) => { // only the active flag
   const active = v.bool(req.body?.active);
   if (active === undefined) throw bad('active (true/false) is required');
   if (String(req.params.id) === String(req.user._id) && !active) throw bad('You cannot deactivate your own account');
-  const u = await User.findByIdAndUpdate(req.params.id, { active }, { new: true }).select('-password');
+  const u = await User.findByIdAndUpdate(req.params.id, active ? { active } : { $set: { active }, $inc: { tokenVersion: 1 } }, { new: true }).select('-password');
   if (!u) throw new HttpError(404, 'User not found');
   await logActivity(req.user, 'user_updated', 'User', u._id, `active=${u.active}`);
   res.json(u);
+}));
+
+r.post('/users/:id/notifications', asyncHandler(async (req, res) => {
+  v.reqId(req.params.id, 'recipient');
+  const title = v.text(req.body?.title, { label: 'Title', max: 100, required: true });
+  const message = v.text(req.body?.message, { label: 'Message', max: 1000, required: true });
+  const recipient = await User.findOne({ _id: req.params.id, active: true });
+  if (!recipient) throw new HttpError(404, 'Active recipient not found');
+  const notification = await notify(recipient._id, title, message);
+  if (!notification) throw new HttpError(503, 'Notification could not be saved');
+  await logActivity(req.user, 'notification_sent', 'Notification', notification._id, recipient.email);
+  res.status(201).json(notification);
 }));
 
 // ----- officers -----

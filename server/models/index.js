@@ -131,7 +131,7 @@ export const ActivityLog = model('ActivityLog', activitySchema);
 
 const uploadSchema = new Schema({
   owner: { ...ref('User'), required: true }, purpose: { type: String, enum: ['complaint', 'inspection', 'corrective'], required: true },
-  url: { type: String, required: true, unique: true }, publicId: String, filename: String, mime: String, size: Number,
+  url: { type: String, required: true, unique: true }, publicId: String, format: String, filename: String, mime: String, size: Number,
   complaint: ref('Complaint'),
 }, { timestamps: true });
 export const Upload = model('Upload', uploadSchema);
