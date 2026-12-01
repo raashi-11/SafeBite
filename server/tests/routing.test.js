@@ -84,6 +84,14 @@ describe('routing, fallback, queue, priority, FIFO and aging', { skip: up ? fals
       assert.equal((await Complaint.findById(svc._id)).status, 'Pending');
       const q = await a.get('/api/admin/queue', admin.token); assert.equal(q.body.items.length, 1);
     });
+    it('serves a waiting high-priority case before a new routine complaint', async () => {
+      await queueUp();
+      const urgent = (await create(uniq('Glass found in our dinner'))).body.complaint;
+      await setOfficer(p1, { capacity: 1, availability: true });
+      const routine = await create(uniq('The service was slow'));
+      assert.equal(routine.body.complaint.status, 'Pending');
+      assert.equal(String((await Complaint.findById(urgent._id)).assignedOfficer), String(p1.user._id));
+    });
     it('does not spam history when a still-queued complaint is retried', async () => {
       await queueUp(); const x = (await create(uniq('Glass found in the soup'))).body.complaint;
       const before = (await Complaint.findById(x._id)).history.length;

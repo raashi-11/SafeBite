@@ -37,8 +37,11 @@ async function imageList(arr, label, req, purpose, complaint) {
   return arr;
 }
 async function attachFiles(urls, complaint) {
-  await Upload.updateMany({ url: { $in: urls } }, { complaint });
-  return Upload.find({ url: { $in: urls } }).distinct('_id');
+  if (!urls.length) return [];
+  const filter = { url: { $in: urls } };
+  const claims = await Upload.updateMany({ ...filter, $or: [{ complaint: null }, { complaint }] }, { complaint });
+  if (claims.matchedCount !== urls.length) throw new HttpError(409, 'One or more images are attached to another complaint');
+  return Upload.find({ ...filter, complaint }).distinct('_id');
 }
 const todayCode = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');
 const genId = (prefix) => `COMP-${todayCode()}-${prefix}${String(crypto.randomInt(0, 10000)).padStart(4, '0')}`;
@@ -75,15 +78,20 @@ r.post('/', allow('consumer'), asyncHandler(async (req, res) => {
 
   const cl = classify(description);
   const { priority, reason: priorityReason } = priorityDecision(cl.category, urgency, description);
-  const c = await Complaint.create({
+  const c = new Complaint({
     incidentAt, suggestedCategory, priorityReason, priorityBase: priority, priorityHistory: [{ to: priority, reason: priorityReason }],
     complaintId, consumer: req.user._id, restaurant: rest._id, restaurantCode: rest.prefix, description, urgency,
     category: cl.category, matched: cl.matched, manualReview: cl.manualReview, priority,
     slaDeadline: new Date(Date.now() + slaHoursFor(priority, urgency) * 3600000), images,
     history: [{ status: 'Pending', note: 'Complaint submitted and validated', by: req.user._id }],
   });
-  c.attachments = await attachFiles(images, c._id);
-  await c.save();
+  try {
+    c.attachments = await attachFiles(images, c._id);
+    await c.save();
+  } catch (error) {
+    await Upload.updateMany({ complaint: c._id }, { $unset: { complaint: 1 } });
+    throw error;
+  }
   const assignment = await assignComplaint(c);
   await logActivity(req.user, 'submitted', 'Complaint', c._id, complaintId);
   await notify(req.user._id, 'Complaint received', `${complaintId} was submitted successfully`, `/complaints/${c._id}`);
