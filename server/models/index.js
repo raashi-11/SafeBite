@@ -3,8 +3,8 @@ const { Schema, model } = mongoose;
 const ref = (r) => ({ type: Schema.Types.ObjectId, ref: r });
 
 export const ROLES = ['consumer', 'restaurant', 'officer', 'admin'];
-export const STATUSES = ['Pending', 'Assigned', 'In Progress', 'Information Requested', 'Resolved', 'Rejected'];
-export const ACTIVE_STATUSES = ['Assigned', 'In Progress', 'Information Requested'];
+export const STATUSES = ['Pending', 'Assigned', 'In Progress', 'Information Requested', 'Awaiting Restaurant Response', 'Under Review', 'Escalated', 'Resolved', 'Rejected'];
+export const ACTIVE_STATUSES = ['Assigned', 'In Progress', 'Information Requested', 'Awaiting Restaurant Response', 'Under Review', 'Escalated'];
 export const CLOSED_STATUSES = ['Resolved', 'Rejected'];
 export const CATEGORIES = ['Hygiene', 'Adulteration', 'Mislabeling', 'Foreign-Object', 'Service', 'Unclassified'];
 export const INSPECTION_RESULTS = ['Compliant', 'Violation Found', 'Follow-up Required'];
@@ -22,6 +22,7 @@ const userSchema = new Schema({
   availability: { type: Boolean, default: true },
   capacity: { type: Number, default: 3, min: 1 },
   passwordChangedAt: Date,
+  tokenVersion: { type: Number, default: 0 },
   resetTokenHash: { type: String, select: false },
   resetTokenExpires: { type: Date, select: false },
 }, { timestamps: true });
@@ -44,6 +45,14 @@ const complaintSchema = new Schema({
   restaurant: ref('Restaurant'),
   restaurantCode: { type: String, required: true, uppercase: true },
   description: { type: String, required: true },
+  incidentAt: Date,
+  suggestedCategory: { type: String, enum: CATEGORIES },
+  priorityReason: String,
+  priorityBase: Number,
+  prioritySince: Date,
+  priorityHistory: [{ from: Number, to: Number, reason: String, by: ref('User'), at: { type: Date, default: Date.now } }],
+  attachments: [ref('Upload')],
+  responseHistory: [{ response: String, correctiveAction: String, evidence: [String], by: ref('User'), at: { type: Date, default: Date.now } }],
   category: { type: String, enum: CATEGORIES, default: 'Unclassified' },
   matched: { type: Schema.Types.Mixed, default: {} },
   manualReview: { type: Boolean, default: false },
@@ -95,6 +104,7 @@ const inspectionSchema = new Schema({
   result: { type: String, enum: INSPECTION_RESULTS, default: 'Follow-up Required' },
   recommendations: String,
   evidence: [String],
+  attachments: [ref('Upload')],
   inspectionDate: { type: Date, default: Date.now },
 }, { timestamps: true });
 inspectionSchema.index({ complaint: 1, createdAt: -1 });
@@ -118,3 +128,12 @@ export const RoutingRule = model('RoutingRule', routingSchema);
 export const Inspection = model('Inspection', inspectionSchema);
 export const Notification = model('Notification', notificationSchema);
 export const ActivityLog = model('ActivityLog', activitySchema);
+
+const uploadSchema = new Schema({
+  owner: { ...ref('User'), required: true }, purpose: { type: String, enum: ['complaint', 'inspection', 'corrective'], required: true },
+  url: { type: String, required: true, unique: true }, publicId: String, filename: String, mime: String, size: Number,
+  complaint: ref('Complaint'),
+}, { timestamps: true });
+export const Upload = model('Upload', uploadSchema);
+export const DEFAULT_REGIONS = ['Bengaluru Urban', 'Mysuru', 'Mangaluru', 'Hubballi-Dharwad', 'Belagavi', 'Shivamogga', 'Tumakuru'];
+export const Region = model('Region', new Schema({ name: { type: String, required: true, unique: true, maxlength: 80 }, active: { type: Boolean, default: true } }, { timestamps: true }));

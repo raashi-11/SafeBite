@@ -251,7 +251,8 @@ describe('complaint workflow, authorization and data isolation', { skip: up ? fa
       assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id }, p1.token)).status, 403);
       assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: c1.user._id }, admin.token)).status, 400);
       assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: 'bad' }, admin.token)).status, 400);
-      assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id }, admin.token)).status, 200);
+      assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id }, admin.token)).status, 400);
+      assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id, note: 'Local follow-up investigation' }, admin.token)).status, 200);
       const hist = await Assignment.find({ complaint: x._id }).sort('createdAt');
       assert.equal(hist.length, 2); assert.equal(hist[0].active, false); assert.equal(hist[1].active, true); assert.equal(hist[1].decision, 'MANUAL');
       assert.equal((await a.get(`/api/complaints/${x._id}`, other.token)).status, 200);

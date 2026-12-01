@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { Complaint, Notification, ActivityLog, STATUSES, ACTIVE_STATUSES } from '../models/index.js';
+import { Complaint, Notification, ActivityLog, Upload, User, STATUSES, ACTIVE_STATUSES } from '../models/index.js';
 import { protect, allow } from '../middleware/auth.js';
 import { asyncHandler, bad, HttpError } from '../utils/http.js';
 import * as v from '../utils/validate.js';
-import { validateComplaintId, classify, priorityFor } from '../utils/rules.js';
+import { validateComplaintId, classify, priorityDecision } from '../utils/rules.js';
 import { uploadsConfigured, uploadImage, sniffImage, ALLOWED_TYPES, MAX_BYTES } from '../services/uploads.js';
 import mongoose from 'mongoose';
+import path from 'node:path';
+import { localUploadDir } from '../services/uploads.js';
 
 export const notifications = Router();
 notifications.use(protect);
@@ -35,22 +37,42 @@ notifications.patch('/:id/read', asyncHandler(async (req, res) => {
 // ---------- uploads ----------
 export const uploads = Router();
 uploads.use(protect);
-const mem = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_BYTES, files: 4 },
+const mem = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_BYTES, files: 5 },
   fileFilter: (_req, f, cb) => (ALLOWED_TYPES.includes(f.mimetype) ? cb(null, true) : cb(new HttpError(400, 'Only JPEG, PNG or WebP images are allowed'))) });
 const PURPOSE_ROLES = { complaint: ['consumer'], inspection: ['officer', 'admin'], corrective: ['restaurant'] };
 uploads.get('/status', (req, res) => res.json({ enabled: uploadsConfigured(), maxMB: MAX_BYTES / 1048576, types: ALLOWED_TYPES }));
 uploads.post('/', (req, res, next) => {
   const purpose = req.query.purpose;
-  if (!PURPOSE_ROLES[purpose]) return next(bad('purpose must be one of: complaint, inspection, corrective'));
+  if (!Object.hasOwn(PURPOSE_ROLES, purpose)) return next(bad('purpose must be one of: complaint, inspection, corrective'));
   if (!PURPOSE_ROLES[purpose].includes(req.user.role)) return next(new HttpError(403, 'You cannot upload images for this purpose'));
   if (!uploadsConfigured()) return next(new HttpError(503, 'Image uploads are not configured on this server (Cloudinary credentials missing). You can submit without images.', { code: 'UPLOADS_NOT_CONFIGURED' }));
   next();
-}, mem.array('files', 4), asyncHandler(async (req, res) => {
+}, mem.array('files', 5), asyncHandler(async (req, res) => {
   if (!req.files?.length) throw bad('Attach at least one image in the "files" field');
   for (const f of req.files) if (sniffImage(f.buffer) !== f.mimetype) throw bad(`"${f.originalname}" is not a valid ${f.mimetype} image`);
   const out = [];
-  for (const f of req.files) out.push(await uploadImage(f, `safebite/${req.query.purpose}`));
+  for (const f of req.files) {
+    const stored = await uploadImage(f, `safebite/${req.query.purpose}`);
+    const id = new mongoose.Types.ObjectId();
+    const record = await Upload.create({ _id: id, owner: req.user._id, purpose: req.query.purpose, ...stored,
+      url: stored.url || `/api/uploads/files/${id}`, mime: f.mimetype, size: f.size });
+    out.push({ id: record._id, url: record.url, mime: record.mime, size: record.size, publicId: record.publicId });
+  }
   res.status(201).json({ files: out });
+}));
+
+uploads.get('/files/:id', asyncHandler(async (req, res) => {
+  v.reqId(req.params.id, 'upload id');
+  const file = await Upload.findById(req.params.id);
+  if (!file?.filename) throw new HttpError(404, 'Image not found');
+  let authorised = req.user.role === 'admin' || String(file.owner) === String(req.user._id);
+  if (!authorised && file.complaint) {
+    const match = req.user.role === 'consumer' ? { consumer: req.user._id } : req.user.role === 'restaurant' ? { restaurant: req.user.restaurant } : { assignedOfficer: req.user._id };
+    authorised = !!await Complaint.exists({ _id: file.complaint, ...match });
+  }
+  if (!authorised) throw new HttpError(403, 'You do not have access to this image');
+  res.set({ 'Content-Type': file.mime, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.sendFile(path.join(localUploadDir(), path.basename(file.filename)));
 }));
 
 // ---------- rule helper endpoints ----------
@@ -60,7 +82,7 @@ rules.post('/validate', (req, res) => res.json(validateComplaintId(typeof req.bo
 rules.post('/classify', (req, res) => {
   const d = typeof req.body?.description === 'string' ? req.body.description.slice(0, 2000) : '';
   const c = classify(d);
-  res.json({ ...c, priority: priorityFor(c.category, req.body?.urgency === 'Emergency' ? 'Emergency' : 'Normal') });
+  res.json({ ...c, ...priorityDecision(c.category, req.body?.urgency === 'Emergency' ? 'Emergency' : 'Normal', d) });
 });
 
 // ---------- stats (scoped per role) ----------

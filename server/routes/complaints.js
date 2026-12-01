@@ -1,13 +1,12 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
-import { Complaint, Restaurant, Inspection, Assignment, User, STATUSES, CATEGORIES, INSPECTION_RESULTS, ACTIVE_STATUSES, CLOSED_STATUSES } from '../models/index.js';
+import { Complaint, Restaurant, Inspection, Assignment, User, Upload, STATUSES, CATEGORIES, INSPECTION_RESULTS, ACTIVE_STATUSES, CLOSED_STATUSES } from '../models/index.js';
 import { protect, allow } from '../middleware/auth.js';
 import { asyncHandler, bad, HttpError } from '../utils/http.js';
 import * as v from '../utils/validate.js';
-import { validateComplaintId, classify, priorityFor, slaHoursFor, escapeRegex } from '../utils/rules.js';
-import { assignComplaint } from '../services/routing.js';
+import { validateComplaintId, classify, priorityDecision, slaHoursFor, escapeRegex } from '../utils/rules.js';
+import { assignComplaint, withRoutingLock, isEligible } from '../services/routing.js';
 import { notify, notifyRestaurant, logActivity } from '../services/notify.js';
-import { isTrustedImageUrl } from '../services/uploads.js';
 import { buildInspectionPdf } from '../utils/pdf.js';
 
 const r = Router();
@@ -30,11 +29,16 @@ async function load(req, populate = '') {
   if (!canAccess(req.user, c)) throw new HttpError(403, 'You do not have access to this complaint');
   return c;
 }
-function imageList(arr, label) {
+async function imageList(arr, label, req, purpose, complaint) {
   if (arr === undefined) return [];
-  if (!Array.isArray(arr) || arr.length > 5) throw bad(`${label} must be a list of at most 5 uploaded image URLs`);
-  for (const u of arr) if (!isTrustedImageUrl(u)) throw bad(`${label} contains an image that was not uploaded through SafeBite (uploads may be disabled)`);
+  if (!Array.isArray(arr) || arr.length > 5 || new Set(arr).size !== arr.length || arr.some(u => typeof u !== 'string')) throw bad(`${label} must contain at most 5 distinct uploaded image URLs`);
+  const files = await Upload.find({ url: { $in: arr }, owner: req.user._id, purpose });
+  if (files.length !== arr.length || files.some(f => f.complaint && String(f.complaint) !== String(complaint))) throw bad(`${label} must belong to you, match this purpose and have been uploaded through SafeBite`);
   return arr;
+}
+async function attachFiles(urls, complaint) {
+  await Upload.updateMany({ url: { $in: urls } }, { complaint });
+  return Upload.find({ url: { $in: urls } }).distinct('_id');
 }
 const todayCode = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');
 const genId = (prefix) => `COMP-${todayCode()}-${prefix}${String(crypto.randomInt(0, 10000)).padStart(4, '0')}`;
@@ -47,7 +51,10 @@ r.post('/', allow('consumer'), asyncHandler(async (req, res) => {
   if (!rest || !rest.active) throw bad('Selected restaurant is invalid or inactive');
   const urgency = v.oneOf(b.urgency, ['Normal', 'Emergency'], 'Urgency') || 'Normal';
   const description = v.text(b.description, { label: 'Description', min: 10, max: 2000, required: true });
-  const images = imageList(b.images, 'Images');
+  const images = await imageList(b.images, 'Images', req, 'complaint');
+  const incidentAt = v.dateInput(b.incidentAt, 'Incident date/time');
+  if (incidentAt && +incidentAt > Date.now()) throw bad('Incident date/time cannot be in the future');
+  const suggestedCategory = v.oneOf(b.suggestedCategory, CATEGORIES, 'Suggested category');
 
   let complaintId = b.complaintId;
   if (complaintId === undefined || complaintId === '') complaintId = null;
@@ -66,13 +73,16 @@ r.post('/', allow('consumer'), asyncHandler(async (req, res) => {
   if (dup) throw new HttpError(409, 'You already submitted an identical complaint for this restaurant in the last 24 hours');
 
   const cl = classify(description);
-  const priority = priorityFor(cl.category, urgency);
+  const { priority, reason: priorityReason } = priorityDecision(cl.category, urgency, description);
   const c = await Complaint.create({
+    incidentAt, suggestedCategory, priorityReason, priorityBase: priority, priorityHistory: [{ to: priority, reason: priorityReason }],
     complaintId, consumer: req.user._id, restaurant: rest._id, restaurantCode: rest.prefix, description, urgency,
     category: cl.category, matched: cl.matched, manualReview: cl.manualReview, priority,
     slaDeadline: new Date(Date.now() + slaHoursFor(priority, urgency) * 3600000), images,
     history: [{ status: 'Pending', note: 'Complaint submitted and validated', by: req.user._id }],
   });
+  c.attachments = await attachFiles(images, c._id);
+  await c.save();
   const assignment = await assignComplaint(c);
   await logActivity(req.user, 'submitted', 'Complaint', c._id, complaintId);
   await notify(req.user._id, 'Complaint received', `${complaintId} was submitted successfully`, `/complaints/${c._id}`);
@@ -127,9 +137,12 @@ r.get('/:id', asyncHandler(async (req, res) => {
 // ---------- status ----------
 const TRANSITIONS = {
   Pending: ['Rejected'],
-  Assigned: ['In Progress', 'Information Requested', 'Resolved', 'Rejected'],
-  'In Progress': ['Information Requested', 'Resolved', 'Rejected'],
-  'Information Requested': ['In Progress', 'Resolved', 'Rejected'],
+  Assigned: ['In Progress', 'Information Requested', 'Resolved', 'Rejected', 'Escalated'],
+  'In Progress': ['Information Requested', 'Awaiting Restaurant Response', 'Resolved', 'Rejected', 'Escalated'],
+  'Information Requested': ['In Progress', 'Awaiting Restaurant Response', 'Resolved', 'Rejected', 'Escalated'],
+  'Awaiting Restaurant Response': ['In Progress', 'Escalated'],
+  'Under Review': ['Awaiting Restaurant Response', 'Resolved', 'Escalated', 'Rejected'],
+  Escalated: ['In Progress', 'Rejected'],
 };
 r.patch('/:id/status', allow('officer', 'admin'), asyncHandler(async (req, res) => {
   const c = await load(req);
@@ -137,7 +150,9 @@ r.patch('/:id/status', allow('officer', 'admin'), asyncHandler(async (req, res) 
   const note = v.text(req.body?.note, { label: 'Note', max: 1000 });
   if (CLOSED_STATUSES.includes(c.status)) throw bad('A closed complaint cannot be changed');
   if (!(TRANSITIONS[c.status] || []).includes(status)) throw bad(`Cannot move a complaint from "${c.status}" to "${status}"`);
-  if (CLOSED_STATUSES.includes(status) && (!note || note.length < 5)) throw bad('A note (5+ characters) is required to resolve or reject a complaint');
+  if ((CLOSED_STATUSES.includes(status) || ['Escalated', 'Awaiting Restaurant Response'].includes(status)) && (!note || note.length < 5)) throw bad('A reason (5+ characters) is required to close, escalate or request corrective action');
+  if (c.status === 'Escalated' && req.user.role !== 'admin') throw new HttpError(403, 'Only administrators can reopen or reject an escalated complaint');
+  if (status === 'Resolved' && !await Inspection.exists({ complaint: c._id })) throw bad('Record an inspection before resolving the complaint');
   c.status = status;
   if (note) c.resolutionNote = CLOSED_STATUSES.includes(status) ? note : c.resolutionNote;
   if (CLOSED_STATUSES.includes(status)) c.closedAt = new Date();
@@ -145,20 +160,42 @@ r.patch('/:id/status', allow('officer', 'admin'), asyncHandler(async (req, res) 
   await c.save();
   await notify(c.consumer, 'Complaint updated', `${c.complaintId} is now "${status}"`, `/complaints/${c._id}`);
   await notifyRestaurant(c.restaurant, 'Complaint updated', `${c.complaintId} is now "${status}"`, `/complaints/${c._id}`);
+  if (status === 'Escalated') {
+    const admins = await User.find({ role: 'admin', active: true });
+    await Promise.all(admins.map(u => notify(u._id, 'Complaint escalated', `${c.complaintId}: ${note}`, `/complaints/${c._id}`)));
+  }
   await logActivity(req.user, 'status_updated', 'Complaint', c._id, `${c.complaintId} -> ${status}`);
   res.json(c);
 }));
 
+r.patch('/:id/priority', allow('officer', 'admin'), asyncHandler(async (req, res) => {
+  const c = await load(req);
+  if (CLOSED_STATUSES.includes(c.status)) throw bad('Closed complaints cannot change priority');
+  const priority = v.int(req.body?.priority, { label: 'Priority', min: 1, max: 4 });
+  if (priority === undefined) throw bad('Priority is required');
+  const reason = v.text(req.body?.reason, { label: 'Reason', min: 5, max: 1000, required: true });
+  if (priority === c.priority) throw bad('Priority is already set to this value');
+  c.priorityHistory.push({ from: c.priority, to: priority, reason, by: req.user._id });
+  c.priority = priority; c.priorityBase = priority; c.prioritySince = new Date(); c.priorityReason = reason;
+  c.slaDeadline = new Date(+c.createdAt + slaHoursFor(priority, c.urgency) * 3600000);
+  c.history.push({ status: c.status, note: `Priority overridden to P${priority}: ${reason}`, by: req.user._id });
+  await c.save();
+  await logActivity(req.user, 'priority_overridden', 'Complaint', c._id, reason);
+  await notify(c.consumer, 'Priority updated', `${c.complaintId}: P${priority}. ${reason}`, `/complaints/${c._id}`);
+  res.json(c);
+}));
+
 // ---------- admin manual assignment (keeps assignment history) ----------
-r.post('/:id/assign', allow('admin'), asyncHandler(async (req, res) => {
+r.post('/:id/assign', allow('admin'), asyncHandler(async (req, res) => withRoutingLock(async () => {
   const c = await load(req);
   v.reqId(req.body?.officerId, 'officer');
   if (CLOSED_STATUSES.includes(c.status)) throw bad('Closed complaints cannot be reassigned');
   const o = await User.findOne({ _id: req.body.officerId, role: 'officer', active: true });
   if (!o) throw bad('Officer not found or inactive');
   if (same(c.assignedOfficer, o._id)) throw bad('Complaint is already assigned to this officer');
+  if (!await isEligible(o)) throw bad('Officer is unavailable or at workload capacity');
   const previous = c.assignedOfficer;
-  const note = v.text(req.body?.note, { max: 500 }) || 'Manually assigned by administrator';
+  const note = v.text(req.body?.note, { label: 'Assignment reason', min: 5, max: 500, required: true });
   await Assignment.updateMany({ complaint: c._id, active: true }, { active: false, endedAt: new Date() });
   await Assignment.create({ complaint: c._id, officer: o._id, assignedBy: req.user._id, decision: 'MANUAL', note, active: true });
   c.assignedOfficer = o._id; c.assignmentDecision = 'MANUAL'; c.assignmentNote = note; c.zone = o.zone;
@@ -168,18 +205,21 @@ r.post('/:id/assign', allow('admin'), asyncHandler(async (req, res) => {
   await notify(o._id, 'New complaint assigned', `${c.complaintId} was assigned to you`, `/complaints/${c._id}`);
   if (previous) await notify(previous, 'Complaint reassigned', `${c.complaintId} was reassigned to another officer`);
   await notify(c.consumer, 'Complaint assigned', `${c.complaintId} has been assigned to a food safety officer`, `/complaints/${c._id}`);
-  await logActivity(req.user, 'assigned', 'Complaint', c._id, `${c.complaintId} -> ${o.officerCode || o.name}`);
+  await logActivity(req.user, 'assigned', 'Complaint', c._id, `${c.complaintId} -> ${o.officerCode || o.name}; reason: ${note}`);
   res.json(c);
-}));
+})));
 
 // ---------- restaurant response ----------
 r.patch('/:id/response', allow('restaurant'), asyncHandler(async (req, res) => {
   const c = await load(req);
-  if (c.status === 'Rejected') throw bad('Responses are not accepted for rejected complaints');
+  if (CLOSED_STATUSES.includes(c.status) || c.status === 'Escalated') throw bad('Responses are not accepted for closed or escalated complaints');
   const response = v.text(req.body?.response, { label: 'Response', min: 5, max: 2000, required: true });
   const correctiveAction = v.text(req.body?.correctiveAction, { label: 'Corrective action', max: 2000 });
-  const evidence = imageList(req.body?.evidence, 'Evidence');
+  const evidence = await imageList(req.body?.evidence, 'Evidence', req, 'corrective', c._id);
   c.restaurantResponse = response; c.correctiveAction = correctiveAction; c.correctiveEvidence = evidence; c.respondedAt = new Date();
+  c.responseHistory.push({ response, correctiveAction, evidence, by: req.user._id });
+  c.attachments.push(...await attachFiles(evidence, c._id));
+  if (c.status === 'Awaiting Restaurant Response') c.status = 'Under Review';
   c.history.push({ status: c.status, note: `Restaurant responded${correctiveAction ? ' with corrective action' : ''}`, by: req.user._id });
   await c.save();
   await notify(c.consumer, 'Restaurant response received', `${c.complaintId} has a response from the restaurant`, `/complaints/${c._id}`);
@@ -206,14 +246,14 @@ r.post('/:id/feedback', allow('consumer'), asyncHandler(async (req, res) => {
 r.post('/:id/inspections', allow('officer', 'admin'), asyncHandler(async (req, res) => {
   const c = await load(req);
   const b = req.body || {};
-  if (!ACTIVE_STATUSES.includes(c.status)) throw bad('Inspections can only be recorded for assigned, in-progress or information-requested complaints');
+  if (!ACTIVE_STATUSES.includes(c.status) || c.status === 'Escalated') throw bad('Inspections can only be recorded for assigned, in-progress or information-requested complaints');
   const findings = v.text(b.findings, { label: 'Findings', min: 10, max: 4000, required: true });
   const result = v.oneOf(b.result, INSPECTION_RESULTS, 'Result') || 'Follow-up Required';
   const recommendations = v.text(b.recommendations, { label: 'Recommendations', max: 2000 });
-  const evidence = imageList(b.evidence, 'Evidence');
+  const evidence = await imageList(b.evidence, 'Evidence', req, 'inspection', c._id);
   const date = v.dateInput(b.inspectionDate, 'Inspection date');
   if (date && +date > Date.now() + 36 * 3600000) throw bad('Inspection date cannot be in the future');
-  const i = await Inspection.create({ complaint: c._id, officer: req.user._id, findings, result, recommendations, evidence, inspectionDate: date || new Date() });
+  const i = await Inspection.create({ complaint: c._id, officer: req.user._id, findings, result, recommendations, evidence, attachments: await attachFiles(evidence, c._id), inspectionDate: date || new Date() });
   if (c.status === 'Assigned') { c.status = 'In Progress'; c.history.push({ status: 'In Progress', note: 'Inspection started', by: req.user._id }); }
   c.history.push({ status: c.status, note: `Inspection report added (${result})`, by: req.user._id });
   await c.save();

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { User, Complaint, RoutingRule, ActivityLog, ROLES, ACTIVE_STATUSES } from '../models/index.js';
+import { User, Complaint, RoutingRule, ActivityLog, Region, DEFAULT_REGIONS, ROLES, ACTIVE_STATUSES } from '../models/index.js';
 import { protect, allow } from '../middleware/auth.js';
 import { asyncHandler, bad, HttpError } from '../utils/http.js';
 import * as v from '../utils/validate.js';
@@ -11,6 +11,25 @@ import { dispatchQueue, queuedComplaints, effectivePriority, officerLoad } from 
 
 const r = Router();
 r.use(protect, allow('admin'));
+
+r.get('/regions', asyncHandler(async (_req, res) => {
+  res.json({ items: await Region.find().sort('name'), suggested: DEFAULT_REGIONS });
+}));
+r.post('/regions', asyncHandler(async (req, res) => {
+  const name = v.text(req.body?.name, { label: 'Region name', min: 2, max: 80, required: true });
+  const region = await Region.create({ name });
+  await logActivity(req.user, 'region_created', 'Region', region._id, name);
+  res.status(201).json(region);
+}));
+r.patch('/regions/:id', asyncHandler(async (req, res) => {
+  v.reqId(req.params.id, 'region id');
+  const active = v.bool(req.body?.active);
+  if (active === undefined) throw bad('active is required');
+  const region = await Region.findByIdAndUpdate(req.params.id, { active }, { new: true });
+  if (!region) throw new HttpError(404, 'Region not found');
+  await logActivity(req.user, 'region_updated', 'Region', region._id, `active=${active}`);
+  res.json(region);
+}));
 
 // ----- users -----
 r.get('/users', asyncHandler(async (req, res) => {

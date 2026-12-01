@@ -1,8 +1,13 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { HttpError } from '../utils/http.js';
 
 const cfg = () => ({ cloud: process.env.CLOUDINARY_CLOUD_NAME, key: process.env.CLOUDINARY_API_KEY, secret: process.env.CLOUDINARY_API_SECRET });
-export const uploadsConfigured = () => { const c = cfg(); return !!(c.cloud && c.key && c.secret); };
+export const cloudinaryConfigured = () => { const c = cfg(); return !!(c.cloud && c.key && c.secret); };
+export const localUploadDir = () => path.resolve(process.env.UPLOAD_DIR || fileURLToPath(new URL('../storage/uploads', import.meta.url)));
+export const uploadsConfigured = () => cloudinaryConfigured() || process.env.NODE_ENV !== 'production' || process.env.ALLOW_LOCAL_UPLOADS === 'true';
 export const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -15,7 +20,7 @@ export function sniffImage(buf) {
 }
 
 export function isTrustedImageUrl(u) {
-  if (!uploadsConfigured() || typeof u !== 'string' || u.length > 500) return false;
+  if (!cloudinaryConfigured() || typeof u !== 'string' || u.length > 500) return false;
   try {
     const x = new URL(u);
     return x.protocol === 'https:' && x.hostname === 'res.cloudinary.com' && x.pathname.startsWith(`/${cfg().cloud}/`);
@@ -37,6 +42,14 @@ async function cloudinaryUpload(file, folder) {
   return { url: body.secure_url, publicId: body.public_id };
 }
 
-let uploader = cloudinaryUpload;
-export const setUploader = (fn) => { uploader = fn || cloudinaryUpload; }; // test hook
+async function storageUpload(file, folder) {
+  if (cloudinaryConfigured()) return cloudinaryUpload(file, folder);
+  if (!uploadsConfigured()) throw new HttpError(503, 'Configure Cloudinary or persistent local upload storage');
+  const filename = `${crypto.randomUUID()}.${{ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[file.mimetype]}`;
+  await mkdir(localUploadDir(), { recursive: true });
+  await writeFile(path.join(localUploadDir(), filename), file.buffer, { flag: 'wx', mode: 0o600 });
+  return { filename };
+}
+let uploader = storageUpload;
+export const setUploader = (fn) => { uploader = fn || storageUpload; }; // test hook
 export const uploadImage = (file, folder) => uploader(file, folder);

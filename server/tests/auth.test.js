@@ -10,6 +10,10 @@ describe('authentication', { skip: up ? false : 'MongoDB not available' }, () =>
   let a;
   before(async () => { a = api(await setup('auth')); });
   after(teardown);
+  async function provision(b) {
+    const admin = await mkUser('admin');
+    return a.post('/api/restaurants', { name: b.restaurantName, prefix: b.restaurantPrefix, managerName: b.name, managerEmail: b.email, managerPassword: b.password }, admin.token);
+  }
 
   it('registers a consumer, returns a JWT and never returns/stores a plain password', async () => {
     const r = await a.post('/api/auth/register', { name: 'Asha', email: 'Asha@Mail.test', password: 'Secret123' });
@@ -18,11 +22,13 @@ describe('authentication', { skip: up ? false : 'MongoDB not available' }, () =>
     const u = await User.findOne({ email: 'asha@mail.test' }).select('+password');
     assert.match(u.password, /^\$2[aby]\$/);
   });
-  it('registers a restaurant owner with a linked restaurant', async () => {
-    const r = await a.post('/api/auth/register', { name: 'Ravi', email: 'ravi@r.test', password: 'Secret123', role: 'restaurant', restaurantName: 'Ravi Cafe', restaurantPrefix: 'rvc' });
+  it('allows an admin to provision a linked manager who can log in', async () => {
+    const r = await provision({ name: 'Ravi', email: 'ravi@r.test', password: 'Secret123', restaurantName: 'Ravi Cafe', restaurantPrefix: 'rvc' });
     assert.equal(r.status, 201);
-    const rest = await Restaurant.findOne({ prefix: 'RVC' });
-    assert.equal(String(rest.owner), String(r.body.user.id)); assert.equal(String(r.body.user.restaurant), String(rest._id));
+    const login = await a.post('/api/auth/login', { email: 'ravi@r.test', password: 'Secret123' });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.user.restaurant, r.body._id);
+    assert.equal(login.body.user.id, r.body.owner);
   });
   it('rejects duplicate email (409), weak password, bad email', async () => {
     assert.equal((await a.post('/api/auth/register', { name: 'X Y', email: 'asha@mail.test', password: 'Secret123' })).status, 409);
@@ -31,22 +37,22 @@ describe('authentication', { skip: up ? false : 'MongoDB not available' }, () =>
     assert.equal((await a.post('/api/auth/register', { name: 'X Y', email: 'not-an-email', password: 'Secret123' })).status, 400);
   });
   it('blocks self-registration as admin or officer', async () => {
-    for (const role of ['admin', 'officer']) {
+    for (const role of ['admin', 'officer', 'restaurant']) {
       const r = await a.post('/api/auth/register', { name: 'Evil', email: `${role}@evil.test`, password: 'Secret123', role });
       assert.equal(r.status, 400); assert.equal(await User.exists({ email: `${role}@evil.test` }), null);
     }
   });
   it('validates restaurant prefix and rejects a duplicate prefix without creating an orphan user', async () => {
     const base = { name: 'Dup', password: 'Secret123', role: 'restaurant', restaurantName: 'Dup Cafe' };
-    assert.equal((await a.post('/api/auth/register', { ...base, email: 'd1@r.test', restaurantPrefix: 'AB' })).status, 400);
-    assert.equal((await a.post('/api/auth/register', { ...base, email: 'd2@r.test', restaurantPrefix: 'AB1' })).status, 400);
-    const r = await a.post('/api/auth/register', { ...base, email: 'd3@r.test', restaurantPrefix: 'RVC' });
+    assert.equal((await provision({ ...base, email: 'd1@r.test', restaurantPrefix: 'AB' })).status, 400);
+    assert.equal((await provision({ ...base, email: 'd2@r.test', restaurantPrefix: 'AB1' })).status, 400);
+    const r = await provision({ ...base, email: 'd3@r.test', restaurantPrefix: 'RVC' });
     assert.equal(r.status, 409); assert.equal(await User.exists({ email: 'd3@r.test' }), null);
   });
   it('rolls back the user when restaurant creation fails (no orphan records)', async () => {
     const m = mock.method(Restaurant, 'create', async () => { throw new Error('simulated db failure'); });
     try {
-      const r = await a.post('/api/auth/register', { name: 'Fail', email: 'fail@r.test', password: 'Secret123', role: 'restaurant', restaurantName: 'Fail Cafe', restaurantPrefix: 'FLC' });
+      const r = await provision({ name: 'Fail', email: 'fail@r.test', password: 'Secret123', role: 'restaurant', restaurantName: 'Fail Cafe', restaurantPrefix: 'FLC' });
       assert.equal(r.status, 500); assert.equal(r.body.message, 'simulated db failure');
     } finally { m.mock.restore(); }
     assert.equal(await User.exists({ email: 'fail@r.test' }), null); assert.equal(await Restaurant.exists({ prefix: 'FLC' }), null);

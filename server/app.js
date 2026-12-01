@@ -20,7 +20,7 @@ export function createApp() {
   if (process.env.TRUST_PROXY === 'true') app.set('trust proxy', 1);
   app.use(helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' },
-    contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'img-src': ["'self'", 'data:', 'https://res.cloudinary.com'], 'connect-src': ["'self'", ...clientUrls().map((u) => u.replace(/^http/, 'ws')), 'ws:', 'wss:'] } },
+    contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'img-src': ["'self'", 'data:', 'blob:', 'https://res.cloudinary.com'], 'connect-src': ["'self'", ...clientUrls().map((u) => u.replace(/^http/, 'ws')), 'ws:', 'wss:'] } },
   }));
   const origins = clientUrls();
   app.use(cors({ origin: (o, cb) => cb(null, !o || origins.includes(o)) }));

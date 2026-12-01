@@ -73,13 +73,13 @@ export function RestaurantsPage() {
 }
 function RestaurantForm({ r, onClose, onSaved }) {
   const isNew = !r._id; const toast = useToast();
-  const [f, setF] = useState({ name: r.name || '', prefix: r.prefix || '', address: r.address || '', city: r.city || '', contactEmail: r.contactEmail || '', phone: r.phone || '', zone: r.zone || 'Central', verified: !!r.verified });
+  const [f, setF] = useState({ name: r.name || '', prefix: r.prefix || '', address: r.address || '', city: r.city || '', contactEmail: r.contactEmail || '', phone: r.phone || '', zone: r.zone || 'Central', verified: !!r.verified, managerName: '', managerEmail: '', managerPassword: '' });
   const [er, setEr] = useState({}); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false);
   const submit = async (e) => {
     e.preventDefault(); const x = {}; if (f.name.trim().length < 2) x.name = 'Enter a name'; if (isNew && !/^[A-Za-z]{3}$/.test(f.prefix)) x.prefix = 'Exactly three letters'; setEr(x); if (Object.keys(x).length) return;
     setBusy(true); setMsg('');
     const body = { ...f, prefix: undefined }; for (const k of ['address', 'city', 'contactEmail', 'phone']) if (!body[k]) delete body[k];
-    try { isNew ? await api.post('/restaurants', { ...body, prefix: f.prefix }) : await api.patch(`/restaurants/${r._id}`, body); toast.success('Restaurant saved'); onSaved(); } catch (y) { setMsg(errMsg(y)); setBusy(false); }
+    try { if (isNew) await api.post('/restaurants', { ...body, prefix: f.prefix }); else { await api.patch(`/restaurants/${r._id}`, body); if (!r.owner && f.managerEmail) await api.post(`/restaurants/${r._id}/account`, { name: f.managerName, email: f.managerEmail, password: f.managerPassword }); } toast.success('Restaurant saved'); onSaved(); } catch (y) { setMsg(errMsg(y)); setBusy(false); }
   };
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   return <Modal title={isNew ? 'Add restaurant' : `Edit ${r.name}`} onClose={onClose}><form onSubmit={submit} noValidate>{msg && <Alert type="error">{msg}</Alert>}
@@ -88,6 +88,12 @@ function RestaurantForm({ r, onClose, onSaved }) {
     <Field id="ra" label="Address"><input id="ra" value={f.address} onChange={set('address')} /></Field>
     <div className="grid-2"><Field id="rc" label="City"><input id="rc" value={f.city} onChange={set('city')} /></Field><Field id="rz" label="Zone"><input id="rz" value={f.zone} onChange={set('zone')} /></Field></div>
     <div className="grid-2"><Field id="re" label="Contact email"><input id="re" type="email" value={f.contactEmail} onChange={set('contactEmail')} /></Field><Field id="rph" label="Phone"><input id="rph" value={f.phone} onChange={set('phone')} /></Field></div>
+    {(isNew || !r.owner) && <>
+      <h3>Restaurant manager account</h3>
+      <Field id="manager-name" label="Manager name"><input id="manager-name" value={f.managerName} onChange={set('managerName')} required={isNew} /></Field>
+      <Field id="manager-email" label="Manager login email"><input id="manager-email" type="email" value={f.managerEmail} onChange={set('managerEmail')} required={isNew} /></Field>
+      <Field id="manager-password" label="Initial password"><input id="manager-password" type="password" autoComplete="new-password" value={f.managerPassword} onChange={set('managerPassword')} required={isNew} /></Field>
+    </>}
     <label className="radio"><input type="checkbox" checked={f.verified} onChange={(e) => setF({ ...f, verified: e.target.checked })} />Verified restaurant</label>
     <div className="row end"><Button variant="ghost" type="button" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div></form></Modal>;
 }

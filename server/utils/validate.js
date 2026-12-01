@@ -45,7 +45,8 @@ export function dateInput(v, label = 'Date') {
   if (v === undefined || v === '' || v === null) return undefined;
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(v)) throw bad(`${label} must be an ISO date (YYYY-MM-DD)`);
   const d = new Date(v.length === 10 ? `${v}T00:00:00.000Z` : v);
-  if (Number.isNaN(+d)) throw bad(`${label} is invalid`);
+  const day = v.slice(0, 10), calendar = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(+d) || Number.isNaN(+calendar) || calendar.toISOString().slice(0, 10) !== day) throw bad(`${label} is invalid`);
   return d;
 }
 export function paging(q, { limit = 20, max = 100 } = {}) {

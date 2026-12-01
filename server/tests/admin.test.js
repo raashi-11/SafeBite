@@ -75,9 +75,9 @@ describe('admin management, stats and authorization matrix', { skip: up ? false 
   describe('restaurants', () => {
     let rid;
     it('creates with validation and unique prefix', async () => {
-      const ok = await a.post('/api/restaurants', { name: 'Cafe Nova', prefix: 'nov', city: 'Mysuru', contactEmail: 'hello@nova.test' }, admin.token);
+      const ok = await a.post('/api/restaurants', { name: 'Cafe Nova', prefix: 'nov', city: 'Mysuru', contactEmail: 'hello@nova.test', managerName: 'Nova owner', managerEmail: 'owner@nova.test', managerPassword: 'Sample123' }, admin.token);
       assert.equal(ok.status, 201); assert.equal(ok.body.prefix, 'NOV'); rid = ok.body._id;
-      assert.equal((await a.post('/api/restaurants', { name: 'Again', prefix: 'NOV' }, admin.token)).status, 409);
+      assert.equal((await a.post('/api/restaurants', { name: 'Again', prefix: 'NOV', managerName: 'Other owner', managerEmail: 'other@nova.test', managerPassword: 'Sample123' }, admin.token)).status, 409);
       assert.equal((await a.post('/api/restaurants', { name: 'Bad', prefix: 'NO' }, admin.token)).status, 400);
       assert.equal((await a.post('/api/restaurants', { prefix: 'ABX' }, admin.token)).status, 400);
       assert.equal((await a.post('/api/restaurants', { name: 'Bad Mail', prefix: 'BAD', contactEmail: 'nope' }, admin.token)).status, 400);

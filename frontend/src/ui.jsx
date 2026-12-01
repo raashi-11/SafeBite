@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { X, CircleCheck, TriangleAlert, Info, Inbox } from 'lucide-react';
 import { errMsg } from './api.js';
 
-export const STATUSES = ['Pending', 'Assigned', 'In Progress', 'Information Requested', 'Resolved', 'Rejected'];
+export const STATUSES = ['Pending', 'Assigned', 'In Progress', 'Information Requested', 'Awaiting Restaurant Response', 'Under Review', 'Escalated', 'Resolved', 'Rejected'];
 export const CATEGORIES = ['Hygiene', 'Adulteration', 'Mislabeling', 'Foreign-Object', 'Service', 'Unclassified'];
 export const fmtDate = (d) => (d ? new Date(d).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '-');
 export const fmtDay = (d) => (d ? new Date(d).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '-');

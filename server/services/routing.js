@@ -21,7 +21,7 @@ async function pickCentral() {
 }
 
 /** Decide an officer for one complaint: manual-review -> central desk; otherwise primary -> backup -> central fallback -> queue. */
-export async function assignComplaint(c, { isRetry = false } = {}) {
+async function assignUnlocked(c, { isRetry = false } = {}) {
   const route = await RoutingRule.findOne({ prefix: c.restaurantCode.slice(0, 3), active: { $ne: false } }).populate('primaryOfficer backupOfficer');
   let officer = null, decision = 'QUEUED', note = 'No eligible officer available; complaint is waiting in the dispatch queue';
   if (c.manualReview) {
@@ -58,7 +58,7 @@ export async function assignComplaint(c, { isRetry = false } = {}) {
 }
 
 export async function queuedComplaints() {
-  const docs = await Complaint.find({ status: 'Pending', assignedOfficer: null }).limit(500);
+  const docs = await Complaint.find({ status: 'Pending', assignedOfficer: null });
   const now = new Date();
   return docs
     .map((c) => ({ doc: c, eff: effectivePriority(c, now) }))
@@ -66,13 +66,23 @@ export async function queuedComplaints() {
 }
 
 /** Only touches complaints that are still Pending/unassigned. Existing assignments are never changed. */
-export async function dispatchQueue() {
+async function dispatchUnlocked() {
   const queue = await queuedComplaints();
   const results = [];
   for (const { doc: c, eff } of queue) {
-    if (eff < c.priority) { c.history.push({ status: 'Pending', note: `Priority promoted P${c.priority} -> P${eff} after waiting 24h+ (aging)` }); c.priority = eff; }
-    const r = await assignComplaint(c, { isRetry: true });
+    if (c.priorityBase == null) c.priorityBase = c.priority;
+    if (eff < c.priority) { c.priorityHistory.push({ from: c.priority, to: eff, reason: '24-hour queue aging' }); c.history.push({ status: 'Pending', note: `Priority promoted P${c.priority} -> P${eff} after waiting 24h+ (aging)` }); c.priority = eff; }
+    const r = await assignUnlocked(c, { isRetry: true });
     results.push({ complaintId: c.complaintId, effectivePriority: eff, decision: r.decision, officer: r.officer?.officerCode || null });
   }
   return { checked: queue.length, assigned: results.filter((r) => r.officer).length, results };
 }
+
+let routingTail = Promise.resolve();
+export function withRoutingLock(work) {
+  const next = routingTail.then(work, work);
+  routingTail = next.catch(() => {});
+  return next;
+}
+export const assignComplaint = (c, options) => withRoutingLock(() => assignUnlocked(c, options));
+export const dispatchQueue = () => withRoutingLock(dispatchUnlocked);
