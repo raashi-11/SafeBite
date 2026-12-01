@@ -1,0 +1,23 @@
+# Optional Render blueprint (single web service serving API + built React app).
+# Secrets are NOT stored here: set them in the Render dashboard.
+services:
+  - type: web
+    name: safebite
+    runtime: node
+    buildCommand: npm --prefix frontend install && npm --prefix frontend run build && npm --prefix server install --omit=dev
+    startCommand: npm --prefix server start
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: SERVE_CLIENT, value: "true" }
+      - { key: TRUST_PROXY, value: "true" }
+      - { key: MONGODB_URI, sync: false }
+      - { key: JWT_SECRET, sync: false }
+      - { key: CLIENT_URL, sync: false }
+      - { key: SMTP_HOST, sync: false }
+      - { key: SMTP_FROM, sync: false }
+      - { key: SMTP_USER, sync: false }
+      - { key: SMTP_PASS, sync: false }
+      - { key: CLOUDINARY_CLOUD_NAME, sync: false }
+      - { key: CLOUDINARY_API_KEY, sync: false }
+      - { key: CLOUDINARY_API_SECRET, sync: false }

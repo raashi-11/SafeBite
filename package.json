@@ -1,0 +1,15 @@
+{
+  "name": "safebite-fullstack",
+  "private": true,
+  "version": "2.0.0",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix frontend install",
+    "dev:server": "npm --prefix server run dev",
+    "start:server": "npm --prefix server start",
+    "dev:client": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "seed": "npm --prefix server run seed",
+    "test": "npm --prefix server test && npm --prefix frontend test",
+    "create-admin": "npm --prefix server run create-admin"
+  }
+}
