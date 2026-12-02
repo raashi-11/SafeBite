@@ -1,4 +1,4 @@
-# SafeBite 2.0 — Smart Food Safety Complaint, Restaurant Management and Inspection Platform
+# SafeBite  — Smart Food Safety Complaint, Restaurant Management and Inspection Platform
 
 A MERN full-stack academic project that expands the earlier hackathon *Restaurant Complaint Tracker* (kept in `legacy-hackathon-reference/`).
 
