@@ -10,9 +10,12 @@ export function attachSocket(httpServer) {
   io.use(async (socket, next) => {
     try {
       const payload = jwt.verify(socket.handshake.auth?.token || '', getJwtSecret(), { algorithms: ['HS256'] });
-      const u = await User.findById(payload.id).select('active');
+      const u = await User.findById(payload.id).select('active tokenVersion passwordChangedAt');
       if (!u?.active) return next(new Error('unauthorized'));
+      if ((payload.version || 0) !== (u.tokenVersion || 0) || (u.passwordChangedAt && Math.floor(+u.passwordChangedAt / 1000) > payload.iat)) return next(new Error('unauthorized'));
+      socket.data.expiresAt = payload.exp * 1000;
       socket.data.userId = String(u._id);
+      socket.data.version = u.tokenVersion || 0;
       next();
     } catch { next(new Error('unauthorized')); }
   });

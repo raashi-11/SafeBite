@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { bcryptRounds } from '../config/env.js';
 import { Restaurant, Complaint, User } from '../models/index.js';
 import { protect, allow } from '../middleware/auth.js';
 import { asyncHandler, bad, HttpError } from '../utils/http.js';
@@ -57,9 +59,35 @@ r.post('/', allow('admin'), asyncHandler(async (req, res) => {
   if (typeof b.prefix !== 'string' || !/^[A-Za-z]{3}$/.test(b.prefix)) throw bad('Prefix must be exactly three letters');
   const data = { ...pick(b, ADMIN_EDITABLE), prefix: b.prefix.toUpperCase() };
   if (!data.name) throw bad('Name is required');
-  const rest = await Restaurant.create(data);
+  const manager = { name: v.text(b.managerName, { label: 'Manager name', min: 2, max: 100, required: true }), email: v.email(b.managerEmail), password: await bcrypt.hash(v.password(b.managerPassword), bcryptRounds()), role: 'restaurant' };
+  let rest, owner;
+  try {
+    rest = await Restaurant.create(data);
+    owner = await User.create({ ...manager, restaurant: rest._id });
+    rest.owner = owner._id;
+    await rest.save();
+  } catch (e) {
+    if (owner) await User.deleteOne({ _id: owner._id });
+    if (rest) await Restaurant.deleteOne({ _id: rest._id });
+    throw e;
+  }
   await logActivity(req.user, 'created', 'Restaurant', rest._id, rest.prefix);
   res.status(201).json(rest);
+}));
+
+r.post('/:id/account', allow('admin'), asyncHandler(async (req, res) => {
+  v.reqId(req.params.id, 'restaurant id');
+  const rest = await Restaurant.findById(req.params.id);
+  if (!rest) throw new HttpError(404, 'Restaurant not found');
+  const b = req.body || {};
+  const fields = { name: v.text(b.name, { min: 2, max: 100, required: true }), email: v.email(b.email), password: await bcrypt.hash(v.password(b.password), bcryptRounds()), role: 'restaurant', restaurant: rest._id };
+  const claim = await Restaurant.updateOne({ _id: rest._id, owner: null }, { owner: req.user._id });
+  if (!claim.modifiedCount) throw new HttpError(409, 'Restaurant already has an account');
+  let u;
+  try { u = await User.create(fields); await Restaurant.updateOne({ _id: rest._id }, { owner: u._id }); }
+  catch (e) { if (u) await User.deleteOne({ _id: u._id }); await Restaurant.updateOne({ _id: rest._id, owner: req.user._id }, { $unset: { owner: 1 } }); throw e; }
+  await logActivity(req.user, 'restaurant_account_created', 'Restaurant', rest._id, u.email);
+  res.status(201).json({ id: u._id, name: u.name, email: u.email, restaurant: rest._id });
 }));
 
 r.patch('/:id', allow('admin'), asyncHandler(async (req, res) => {

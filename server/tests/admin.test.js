@@ -33,7 +33,18 @@ describe('admin management, stats and authorization matrix', { skip: up ? false 
       assert.equal((await a.get('/api/auth/me', u.token)).status, 401);
       assert.equal((await a.post('/api/auth/login', { email: 'lock@t.test', password: 'Passw0rd!x' })).status, 403);
       assert.equal((await a.patch(`/api/admin/users/${u.user._id}`, { active: true }, admin.token)).status, 200);
-      assert.equal((await a.get('/api/auth/me', u.token)).status, 200);
+      assert.equal((await a.get('/api/auth/me', u.token)).status, 401);
+      const login = await a.post('/api/auth/login', { email: u.user.email, password: u.password });
+      assert.equal((await a.get('/api/auth/me', login.body.token)).status, 200);
+    });
+    it('sends an administrator notification only to its intended recipient', async () => {
+      const path = `/api/admin/users/${c.user._id}/notifications`;
+      const message = { title: 'Casework update', message: 'Your case has been reviewed.' };
+      assert.equal((await a.post(path, message, off.token)).status, 403);
+      const sent = await a.post(path, message, admin.token);
+      assert.equal(sent.status, 201);
+      assert.ok((await a.get('/api/notifications', c.token)).body.items.some(n => n._id === sent.body._id));
+      assert.ok((await a.get('/api/notifications', off.token)).body.items.every(n => n._id !== sent.body._id));
     });
     it('cannot change roles, deactivate self, or use bad input', async () => {
       const r = await a.patch(`/api/admin/users/${c.user._id}`, { active: true, role: 'admin' }, admin.token);
@@ -75,9 +86,9 @@ describe('admin management, stats and authorization matrix', { skip: up ? false 
   describe('restaurants', () => {
     let rid;
     it('creates with validation and unique prefix', async () => {
-      const ok = await a.post('/api/restaurants', { name: 'Cafe Nova', prefix: 'nov', city: 'Mysuru', contactEmail: 'hello@nova.test' }, admin.token);
+      const ok = await a.post('/api/restaurants', { name: 'Cafe Nova', prefix: 'nov', city: 'Mysuru', contactEmail: 'hello@nova.test', managerName: 'Nova owner', managerEmail: 'owner@nova.test', managerPassword: 'Sample123' }, admin.token);
       assert.equal(ok.status, 201); assert.equal(ok.body.prefix, 'NOV'); rid = ok.body._id;
-      assert.equal((await a.post('/api/restaurants', { name: 'Again', prefix: 'NOV' }, admin.token)).status, 409);
+      assert.equal((await a.post('/api/restaurants', { name: 'Again', prefix: 'NOV', managerName: 'Other owner', managerEmail: 'other@nova.test', managerPassword: 'Sample123' }, admin.token)).status, 409);
       assert.equal((await a.post('/api/restaurants', { name: 'Bad', prefix: 'NO' }, admin.token)).status, 400);
       assert.equal((await a.post('/api/restaurants', { prefix: 'ABX' }, admin.token)).status, 400);
       assert.equal((await a.post('/api/restaurants', { name: 'Bad Mail', prefix: 'BAD', contactEmail: 'nope' }, admin.token)).status, 400);

@@ -17,6 +17,7 @@ export function UsersPage() {
   const [confirm, setConfirm] = useState(null); const [add, setAdd] = useState(false); const toast = useToast();
   const { data, loading, error, reload } = useFetch(() => api.get('/admin/users', { params: { page, limit: 15, ...Object.fromEntries(Object.entries({ ...f, search: q }).filter(([, v]) => v !== '')) } }).then((r) => r.data), [page, q, f.role, f.active]);
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setPage(1); };
+  const [recipient, setRecipient] = useState(null);
   const toggle = (u) => () => api.patch(`/admin/users/${u._id}`, { active: !u.active }).then(() => { toast.success(u.active ? 'User deactivated' : 'User reactivated'); reload(); });
   return (
     <>
@@ -29,14 +30,32 @@ export function UsersPage() {
       <Card pad={false}>
         <Table {...{ loading, error, reload }} rows={data?.items || []} empty="No users match" head={['Name', 'Email', 'Role', 'Restaurant', 'Status', 'Joined', '']}>
           {data?.items.map((u) => <tr key={u._id}><td>{u.name}</td><td>{u.email}</td><td>{u.role}</td><td>{u.restaurant?.name || '-'}</td><td><Tag on={u.active} /></td><td>{fmtDay(u.createdAt)}</td>
-            <td className="right"><Button size="sm" variant={u.active ? 'danger-ghost' : 'secondary'} onClick={() => setConfirm(u)}>{u.active ? 'Deactivate' : 'Reactivate'}</Button></td></tr>)}
+            <td className="right">{u.active && <Button size="sm" variant="ghost" onClick={() => setRecipient(u)}>Notify</Button>}<Button size="sm" variant={u.active ? 'danger-ghost' : 'secondary'} onClick={() => setConfirm(u)}>{u.active ? 'Deactivate' : 'Reactivate'}</Button></td></tr>)}
         </Table>
         {data && <div className="card-b"><Pagination page={data.page} pages={data.pages} total={data.total} onPage={setPage} /></div>}
       </Card>
       {confirm && <ConfirmDialog title={`${confirm.active ? 'Deactivate' : 'Reactivate'} ${confirm.name}?`} message={confirm.active ? 'They will be signed out immediately and unable to log in. Their records are kept.' : 'They will be able to sign in again.'} confirmLabel={confirm.active ? 'Deactivate' : 'Reactivate'} danger={confirm.active} onConfirm={toggle(confirm)} onClose={() => setConfirm(null)} />}
+      {recipient && <NotificationForm user={recipient} onClose={() => setRecipient(null)} />}
       {add && <AdminForm onClose={() => setAdd(false)} onSaved={() => { setAdd(false); reload(); }} />}
     </>
   );
+}
+function NotificationForm({ user, onClose }) {
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const submit = async event => {
+    event.preventDefault();
+    setBusy(true);
+    try { await api.post(`/admin/users/${user._id}/notifications`, { title, message }); toast.success('Notification sent'); onClose(); }
+    catch (error) { toast.error(errMsg(error)); setBusy(false); }
+  };
+  return <Modal title={'Notify ' + user.name} onClose={onClose}><form onSubmit={submit}>
+    <Field id="notify-title" label="Title"><input id="notify-title" required maxLength={100} value={title} onChange={e => setTitle(e.target.value)} /></Field>
+    <Field id="notify-message" label="Message"><textarea id="notify-message" required maxLength={1000} value={message} onChange={e => setMessage(e.target.value)} /></Field>
+    <Button type="submit" loading={busy}>Send notification</Button>
+  </form></Modal>;
 }
 function AdminForm({ onClose, onSaved }) {
   const [f, setF] = useState({ name: '', email: '', password: '' }); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false); const toast = useToast();
@@ -73,21 +92,27 @@ export function RestaurantsPage() {
 }
 function RestaurantForm({ r, onClose, onSaved }) {
   const isNew = !r._id; const toast = useToast();
-  const [f, setF] = useState({ name: r.name || '', prefix: r.prefix || '', address: r.address || '', city: r.city || '', contactEmail: r.contactEmail || '', phone: r.phone || '', zone: r.zone || 'Central', verified: !!r.verified });
+  const [f, setF] = useState({ name: r.name || '', prefix: r.prefix || '', address: r.address || '', city: r.city || '', contactEmail: r.contactEmail || '', phone: r.phone || '', zone: r.zone || 'Central', verified: !!r.verified, managerName: '', managerEmail: '', managerPassword: '' });
   const [er, setEr] = useState({}); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false);
   const submit = async (e) => {
     e.preventDefault(); const x = {}; if (f.name.trim().length < 2) x.name = 'Enter a name'; if (isNew && !/^[A-Za-z]{3}$/.test(f.prefix)) x.prefix = 'Exactly three letters'; setEr(x); if (Object.keys(x).length) return;
     setBusy(true); setMsg('');
     const body = { ...f, prefix: undefined }; for (const k of ['address', 'city', 'contactEmail', 'phone']) if (!body[k]) delete body[k];
-    try { isNew ? await api.post('/restaurants', { ...body, prefix: f.prefix }) : await api.patch(`/restaurants/${r._id}`, body); toast.success('Restaurant saved'); onSaved(); } catch (y) { setMsg(errMsg(y)); setBusy(false); }
+    try { if (isNew) await api.post('/restaurants', { ...body, prefix: f.prefix }); else { await api.patch(`/restaurants/${r._id}`, body); if (!r.owner && f.managerEmail) await api.post(`/restaurants/${r._id}/account`, { name: f.managerName, email: f.managerEmail, password: f.managerPassword }); } toast.success('Restaurant saved'); onSaved(); } catch (y) { setMsg(errMsg(y)); setBusy(false); }
   };
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   return <Modal title={isNew ? 'Add restaurant' : `Edit ${r.name}`} onClose={onClose}><form onSubmit={submit} noValidate>{msg && <Alert type="error">{msg}</Alert>}
     <Field id="rn" label="Name" error={er.name}><input id="rn" value={f.name} onChange={set('name')} /></Field>
     <Field id="rp" label="Prefix" error={er.prefix} hint={isNew ? 'Three letters, used in complaint IDs. Cannot be changed later.' : 'Prefix cannot be changed'}><input id="rp" value={f.prefix} disabled={!isNew} maxLength={3} onChange={(e) => setF({ ...f, prefix: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })} /></Field>
     <Field id="ra" label="Address"><input id="ra" value={f.address} onChange={set('address')} /></Field>
-    <div className="grid-2"><Field id="rc" label="City"><input id="rc" value={f.city} onChange={set('city')} /></Field><Field id="rz" label="Zone"><input id="rz" value={f.zone} onChange={set('zone')} /></Field></div>
+    <div className="grid-2"><Field id="rc" label="City"><input id="rc" value={f.city} onChange={set('city')} /></Field><Field id="rz" label="Zone"><RegionInput id="rz" value={f.zone} onChange={set('zone')} /></Field></div>
     <div className="grid-2"><Field id="re" label="Contact email"><input id="re" type="email" value={f.contactEmail} onChange={set('contactEmail')} /></Field><Field id="rph" label="Phone"><input id="rph" value={f.phone} onChange={set('phone')} /></Field></div>
+    {(isNew || !r.owner) && <>
+      <h3>Restaurant manager account</h3>
+      <Field id="manager-name" label="Manager name"><input id="manager-name" value={f.managerName} onChange={set('managerName')} required={isNew} /></Field>
+      <Field id="manager-email" label="Manager login email"><input id="manager-email" type="email" value={f.managerEmail} onChange={set('managerEmail')} required={isNew} /></Field>
+      <Field id="manager-password" label="Initial password"><input id="manager-password" type="password" autoComplete="new-password" value={f.managerPassword} onChange={set('managerPassword')} required={isNew} /></Field>
+    </>}
     <label className="radio"><input type="checkbox" checked={f.verified} onChange={(e) => setF({ ...f, verified: e.target.checked })} />Verified restaurant</label>
     <div className="row end"><Button variant="ghost" type="button" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div></form></Modal>;
 }
@@ -127,11 +152,42 @@ function OfficerForm({ o, onClose, onSaved }) {
     {isNew && <><Field id="oe" label="Email"><input id="oe" type="email" required value={f.email} onChange={set('email')} /></Field>
       <Field id="op" label="Temporary password" hint="8+ characters with a letter and a number"><input id="op" type="password" required autoComplete="new-password" value={f.password} onChange={set('password')} /></Field>
       <Field id="oc" label="Officer code" hint="e.g. FSO-09"><input id="oc" required value={f.officerCode} onChange={set('officerCode')} /></Field></>}
-    <div className="grid-2"><Field id="oz" label="Zone"><input id="oz" required value={f.zone} onChange={set('zone')} placeholder="Zone 1" /></Field><Field id="ocap" label="Capacity"><input id="ocap" type="number" min={1} max={50} required value={f.capacity} onChange={set('capacity')} /></Field></div>
+    <div className="grid-2"><Field id="oz" label="Zone"><RegionInput id="oz" value={f.zone} onChange={set('zone')} placeholder="Zone 1" /></Field><Field id="ocap" label="Capacity"><input id="ocap" type="number" min={1} max={50} required value={f.capacity} onChange={set('capacity')} /></Field></div>
     <div className="row end"><Button variant="ghost" type="button" onClick={onClose}>Cancel</Button><Button type="submit" loading={busy}>Save</Button></div></form></Modal>;
 }
 
 /* ---------- routing ---------- */
+function Regions() {
+  const { data, loading, error, reload } = useFetch(() => api.get('/admin/regions').then(r => r.data), []);
+  const [name, setName] = useState('');
+  const toast = useToast();
+  const add = async event => {
+    event.preventDefault();
+    try { await api.post('/admin/regions', { name }); setName(''); await reload(); }
+    catch (error) { toast.error(errMsg(error)); }
+  };
+  const toggle = async region => {
+    try { await api.patch(`/admin/regions/${region._id}`, { active: !region.active }); await reload(); }
+    catch (error) { toast.error(errMsg(error)); }
+  };
+  return <Card title="Districts and zones">
+    <form className="row" onSubmit={add}>
+      <Field id="region-name" label="Region name"><input id="region-name" required minLength={2} maxLength={40} list="region-suggestions" value={name} onChange={e => setName(e.target.value)} /></Field>
+      <datalist id="region-suggestions">{data?.suggested?.map(n => <option key={n}>{n}</option>)}</datalist>
+      <Button type="submit">Add region</Button>
+    </form>
+    <Table {...{ loading, error, reload }} rows={data?.items || []} empty="No regions configured" head={['Region', 'Status', '']}>
+      {data?.items?.map(region => <tr key={region._id}><td>{region.name}</td><td><Tag on={region.active} /></td><td><Button variant="ghost" onClick={() => toggle(region)}>{region.active ? 'Deactivate' : 'Activate'}</Button></td></tr>)}
+    </Table>
+  </Card>;
+}
+
+function RegionInput({ id, value, onChange }) {
+  const { data } = useFetch(() => api.get('/admin/regions').then(r => r.data), []);
+  return <><input {...{ id, value, onChange }} list={id + '-regions'} required maxLength={40} />
+    <datalist id={id + '-regions'}><option>Central</option>{data?.items?.filter(r => r.active).map(r => <option key={r._id}>{r.name}</option>)}</datalist></>;
+}
+
 export function RoutingPage() {
   const { data, loading, error, reload } = useFetch(() => api.get('/admin/routing').then((r) => r.data), []);
   const [edit, setEdit] = useState(null); const [confirm, setConfirm] = useState(null); const toast = useToast();
@@ -146,6 +202,7 @@ export function RoutingPage() {
             <td className="right"><Button size="sm" variant="ghost" icon={Pencil} onClick={() => setEdit(r)} aria-label={`Edit ${r.prefix}`}>Edit</Button><Button size="sm" variant="ghost" onClick={() => flip(r)}>{r.active !== false ? 'Deactivate' : 'Activate'}</Button><Button size="sm" variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(r)} aria-label={`Delete ${r.prefix}`}>Delete</Button></td></tr>)}
         </Table>
       </Card>
+      <Regions />
       {edit && <RuleForm rule={edit} officers={data?.officers || []} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
       {confirm && <ConfirmDialog title={`Delete mapping ${confirm.prefix}?`} message="Future complaints for this prefix will use the central fallback. Existing assignments are unchanged." confirmLabel="Delete mapping" danger onConfirm={() => api.delete(`/admin/routing/${confirm.prefix}`).then(() => { toast.success('Mapping deleted'); reload(); })} onClose={() => setConfirm(null)} />}
     </>

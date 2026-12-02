@@ -1,4 +1,4 @@
-import { User, Complaint, Assignment, RoutingRule, ACTIVE_STATUSES } from '../models/index.js';
+import { User, Complaint, Assignment, RoutingRule, Region, ACTIVE_STATUSES } from '../models/index.js';
 import { effectivePriority } from '../utils/rules.js';
 import { notify } from './notify.js';
 
@@ -21,15 +21,16 @@ async function pickCentral() {
 }
 
 /** Decide an officer for one complaint: manual-review -> central desk; otherwise primary -> backup -> central fallback -> queue. */
-export async function assignComplaint(c, { isRetry = false } = {}) {
-  const route = await RoutingRule.findOne({ prefix: c.restaurantCode.slice(0, 3), active: { $ne: false } }).populate('primaryOfficer backupOfficer');
+async function assignUnlocked(c, { isRetry = false } = {}) {
+  let route = await RoutingRule.findOne({ prefix: c.restaurantCode.slice(0, 3), active: { $ne: false } }).populate('primaryOfficer backupOfficer');
+  if (route && await Region.exists({ name: route.zone, active: false })) route = null;
   let officer = null, decision = 'QUEUED', note = 'No eligible officer available; complaint is waiting in the dispatch queue';
   if (c.manualReview) {
     officer = await pickCentral();
     if (officer) { decision = 'MANUAL_REVIEW'; note = 'Unclassified complaint routed to central desk for manual review'; }
   } else {
-    if (route && await isEligible(route.primaryOfficer)) { officer = route.primaryOfficer; decision = 'PRIMARY'; note = 'Assigned to primary zone officer'; }
-    else if (route && await isEligible(route.backupOfficer)) { officer = route.backupOfficer; decision = 'BACKUP'; note = 'Primary officer unavailable or at capacity; assigned to backup officer'; }
+    if (route && route.primaryOfficer?.zone === route.zone && await isEligible(route.primaryOfficer)) { officer = route.primaryOfficer; decision = 'PRIMARY'; note = 'Assigned to primary zone officer'; }
+    else if (route && route.backupOfficer?.zone === route.zone && await isEligible(route.backupOfficer)) { officer = route.backupOfficer; decision = 'BACKUP'; note = 'Primary officer unavailable or at capacity; assigned to backup officer'; }
     else {
       const central = await pickCentral();
       if (central) {
@@ -58,7 +59,7 @@ export async function assignComplaint(c, { isRetry = false } = {}) {
 }
 
 export async function queuedComplaints() {
-  const docs = await Complaint.find({ status: 'Pending', assignedOfficer: null }).limit(500);
+  const docs = await Complaint.find({ status: 'Pending', assignedOfficer: null });
   const now = new Date();
   return docs
     .map((c) => ({ doc: c, eff: effectivePriority(c, now) }))
@@ -66,13 +67,30 @@ export async function queuedComplaints() {
 }
 
 /** Only touches complaints that are still Pending/unassigned. Existing assignments are never changed. */
-export async function dispatchQueue() {
+async function dispatchUnlocked(stopAt) {
   const queue = await queuedComplaints();
   const results = [];
   for (const { doc: c, eff } of queue) {
-    if (eff < c.priority) { c.history.push({ status: 'Pending', note: `Priority promoted P${c.priority} -> P${eff} after waiting 24h+ (aging)` }); c.priority = eff; }
-    const r = await assignComplaint(c, { isRetry: true });
+    if (c.priorityBase == null) c.priorityBase = c.priority;
+    if (eff < c.priority) { c.priorityHistory.push({ from: c.priority, to: eff, reason: '24-hour queue aging' }); c.history.push({ status: 'Pending', note: `Priority promoted P${c.priority} -> P${eff} after waiting 24h+ (aging)` }); c.priority = eff; }
+    const r = await assignUnlocked(c, { isRetry: true });
+    if (stopAt && c._id.equals(stopAt)) return r;
     results.push({ complaintId: c.complaintId, effectivePriority: eff, decision: r.decision, officer: r.officer?.officerCode || null });
   }
   return { checked: queue.length, assigned: results.filter((r) => r.officer).length, results };
 }
+
+let routingTail = Promise.resolve();
+export function withRoutingLock(work) {
+  const next = routingTail.then(work, work);
+  routingTail = next.catch(() => {});
+  return next;
+}
+export const assignComplaint = c => withRoutingLock(async () => {
+  // Process higher-ranked waiting complaints before this arrival.
+  await dispatchUnlocked(c._id);
+  const current = await Complaint.findById(c._id);
+  const officer = current.assignedOfficer ? await User.findById(current.assignedOfficer) : null;
+  return { complaint: current, decision: current.assignmentDecision, note: current.assignmentNote, officer };
+});
+export const dispatchQueue = () => withRoutingLock(dispatchUnlocked);

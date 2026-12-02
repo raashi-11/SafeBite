@@ -33,7 +33,7 @@ export function ProfilePage() {
     e.preventDefault(); setCm('');
     if (c.newPassword !== c.confirm) return setCm('New passwords do not match'); if (!c.currentPassword) return setCm('Enter your current password');
     setCb(true);
-    try { const { data } = await api.post('/auth/change-password', { currentPassword: c.currentPassword, newPassword: c.newPassword }); setToken(data.token); setC({ currentPassword: '', newPassword: '', confirm: '' }); toast.success('Password changed'); } catch (x) { setCm(errMsg(x)); }
+    try { const { data } = await api.post('/auth/change-password', { currentPassword: c.currentPassword, newPassword: c.newPassword }); setToken(data.token); await refresh(); setC({ currentPassword: '', newPassword: '', confirm: '' }); toast.success('Password changed'); } catch (x) { setCm(errMsg(x)); }
     setCb(false);
   };
   return (

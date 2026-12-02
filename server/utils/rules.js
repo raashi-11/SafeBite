@@ -7,6 +7,12 @@ export const escapeRegex = (s = '') => String(s).replace(/[.*+?^${}()|[\]\\]/g, 
 const SLA_HOURS = { 1: 48, 2: 96, 3: 168, 4: 240 };
 export const slaHoursFor = (priority, urgency) => (urgency === 'Emergency' ? 24 : SLA_HOURS[priority] || 240);
 export const effectivePriority = (c, now = new Date()) => {
-  const waitedHours = Math.max(0, (now - new Date(c.createdAt)) / 3600000);
-  return Math.max(1, c.priority - Math.floor(waitedHours / 24));
+  const waitedHours = Math.max(0, (now - new Date(c.prioritySince || c.createdAt)) / 3600000);
+  return Math.max(1, (c.priorityBase ?? c.priority) - Math.floor(waitedHours / 24));
 };
+
+export function priorityDecision(category, urgency, description = '') {
+  const severe = /\b(hospitali[sz]ed|unconscious|poisoning|bloody|choking|severe allergic|breathing difficulty)\b/i.test(description);
+  const priority = severe ? 1 : priorityFor(category, urgency);
+  return { priority, reason: severe ? 'P1: description indicates severe health harm' : urgency === 'Emergency' ? 'P1: emergency indication requires urgent investigation' : `P${priority}: category ${category} under the illustrative food-safety rules` };
+}

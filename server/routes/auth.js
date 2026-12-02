@@ -23,34 +23,13 @@ const DUMMY_HASH = bcrypt.hashSync('not-a-real-password-1', 4);
 r.post('/register', asyncHandler(async (req, res) => {
   const b = req.body || {};
   const role = b.role === undefined ? 'consumer' : b.role;
-  if (!['consumer', 'restaurant'].includes(role)) throw bad('Only consumer and restaurant accounts can self-register');
+  if (role !== 'consumer') throw bad('Only consumers can self-register; restaurant and officer accounts are created by an administrator');
   const name = v.text(b.name, { label: 'Name', min: 2, max: 100, required: true });
   const emailAddr = v.email(b.email);
   const pw = v.password(b.password);
   const phone = v.phone(b.phone);
-  let restaurantData;
-  if (role === 'restaurant') {
-    const rn = v.text(b.restaurantName, { label: 'Restaurant name', min: 2, max: 120, required: true });
-    if (typeof b.restaurantPrefix !== 'string' || !/^[A-Za-z]{3}$/.test(b.restaurantPrefix)) throw bad('Restaurant prefix must be exactly three letters');
-    const prefix = b.restaurantPrefix.toUpperCase();
-    if (await Restaurant.exists({ prefix })) throw new HttpError(409, 'Restaurant prefix already in use');
-    restaurantData = { name: rn, prefix, address: v.text(b.restaurantAddress, { label: 'Address', max: 250 }), city: v.text(b.restaurantCity, { label: 'City', max: 100 }), contactEmail: emailAddr, phone };
-  }
   if (await User.exists({ email: emailAddr })) throw new HttpError(409, 'Email already registered');
-  const hash = await bcrypt.hash(pw, bcryptRounds());
-  let user = null, rest = null;
-  try {
-    user = await User.create({ name, email: emailAddr, password: hash, phone, role });
-    if (restaurantData) {
-      rest = await Restaurant.create({ ...restaurantData, owner: user._id });
-      user.restaurant = rest._id;
-      await user.save();
-    }
-  } catch (e) { // safe rollback: never leave an orphan user or restaurant behind
-    if (rest) await Restaurant.deleteOne({ _id: rest._id }).catch(() => {});
-    if (user) await User.deleteOne({ _id: user._id }).catch(() => {});
-    throw e;
-  }
+  const user = await User.create({ name, email: emailAddr, password: await bcrypt.hash(pw, bcryptRounds()), phone, role });
   await logActivity(user, 'registered', 'User', user._id, role);
   res.status(201).json({ token: signToken(user), user: shape(user) });
 }));
@@ -84,6 +63,7 @@ r.post('/change-password', protect, asyncHandler(async (req, res) => {
   if (typeof currentPassword !== 'string' || !(await bcrypt.compare(currentPassword, u.password))) throw bad('Current password is incorrect');
   u.password = await bcrypt.hash(v.password(newPassword, 'New password'), bcryptRounds());
   u.passwordChangedAt = new Date();
+  u.tokenVersion = (u.tokenVersion || 0) + 1;
   await u.save();
   res.json({ message: 'Password updated. Please sign in again on other devices.', token: signToken(u) });
 }));
@@ -109,12 +89,11 @@ r.post('/reset-password', resetLimiter, asyncHandler(async (req, res) => {
   const { token, password } = req.body || {};
   if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw bad('Reset link is invalid or has expired');
   const pw = v.password(password, 'New password');
-  const u = await User.findOne({ resetTokenHash: sha(token), resetTokenExpires: { $gt: new Date() } }).select('+resetTokenHash +resetTokenExpires +password');
+  const hash = await bcrypt.hash(pw, bcryptRounds());
+  const u = await User.findOneAndUpdate({ active: true, resetTokenHash: sha(token), resetTokenExpires: { $gt: new Date() } }, {
+    $set: { password: hash, passwordChangedAt: new Date() }, $inc: { tokenVersion: 1 }, $unset: { resetTokenHash: 1, resetTokenExpires: 1 },
+  }, { new: true });
   if (!u) throw bad('Reset link is invalid or has expired');
-  u.password = await bcrypt.hash(pw, bcryptRounds());
-  u.passwordChangedAt = new Date();
-  u.resetTokenHash = undefined; u.resetTokenExpires = undefined; // single use
-  await u.save();
   await logActivity(u, 'password_reset', 'User', u._id);
   res.json({ message: 'Password reset successfully. You can now sign in.' });
 }));

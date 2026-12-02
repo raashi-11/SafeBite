@@ -12,14 +12,14 @@ Consumers need one place to report food-safety issues at restaurants. Complaints
 | Role | Can do |
 |---|---|
 | **Consumer** | Register, submit complaints (auto or manual ID, live classification preview, optional photos), track status and history, receive notifications, give feedback after resolution, download the inspection PDF for their complaint |
-| **Restaurant** | Register with a 3-letter prefix, see only its own complaints (consumer identity hidden), respond with corrective actions and evidence, edit its contact details, view statistics |
+| **Restaurant** | Sign in with an administrator-provisioned account and a 3-letter restaurant prefix, see only its own complaints (consumer identity hidden), respond with corrective actions and evidence, edit its contact details, view statistics |
 | **Food safety officer** | See only assigned cases, update status, record inspections (findings, result, recommendations, evidence), download PDF reports, see workload vs capacity |
 | **Administrator** | Overview analytics, all complaints with filters, users (deactivate/reactivate), restaurants (add/edit/deactivate), officers (capacity/availability), routing rules (add/edit/deactivate/delete), dispatch queue, manual assignment, activity log |
 
 Core rules (all in `server/utils/rules.js` + `server/services/routing.js`):
 * **Complaint ID** `COMP-YYYYMMDD-AAA1234`, validated three ways: DFA, regular expression and a real calendar-date check (leap years handled). The 3-letter code must equal the restaurant prefix.
 * **Categories**: Hygiene, Adulteration, Mislabeling, Foreign-Object, Service. No match → *Unclassified* → manual review at the central desk. If several match, the highest-risk wins.
-* **Priority**: P1 Adulteration/Foreign-Object, P2 Hygiene, P3 Mislabeling, P4 Service/Unclassified. *Emergency* urgency forces P1.
+* **Priority**: P1 Adulteration/Foreign-Object, P2 Hygiene, P3 Mislabeling, P4 Service/Unclassified. An emergency indication or a matched severe-health phrase triggers P1. Assigned officers and administrators can override with a recorded reason.
 * **SLA (illustrative)**: P1 48 h, P2 96 h, P3 168 h, P4 240 h, Emergency 24 h.
 * **Routing**: prefix → zone rule → primary officer → backup officer → central fallback → dispatch queue. Officers must be active, available and under capacity.
 * **Queue**: ordered by *effective* priority, then FIFO. **Aging** promotes a waiting complaint one level per full 24 h (never below P1) and the promotion is saved when dispatched.
@@ -110,14 +110,19 @@ SafeBite/
 ```
 
 ## 5. Prerequisites (Windows)
-* **Node.js 20 or newer** (https://nodejs.org) — check with `node -v`
+* **Node.js 24 LTS** (https://nodejs.org) — check with `node -v`
 * **MongoDB Community Server** running locally on `mongodb://127.0.0.1:27017` (a standalone server is fine; no replica set is needed)
 * VS Code (optional)
 
 ## 6. Installation and run (Windows — PowerShell, from the project folder)
 ```powershell
-npm --prefix server install
-npm --prefix frontend install
+git clone https://github.com/raashi-11/SafeBite.git
+cd SafeBite
+# If using the delivered bundle, place it beside this folder and import the branch.
+git fetch ../SafeBite-2.bundle feature/safebite-2:refs/heads/feature/safebite-2
+git switch feature/safebite-2
+npm --prefix server ci
+npm --prefix frontend ci
 
 copy server\.env.example server\.env
 # generate a strong secret and paste it after JWT_SECRET= in server\.env
@@ -137,24 +142,17 @@ The server **refuses to start** if `JWT_SECRET` is missing, shorter than 32 char
 | `CLIENT_URL` | prod | Comma-separated allowed origins; first one is used in reset links |
 | `NODE_ENV`, `PORT`, `JWT_EXPIRES_IN`, `BCRYPT_ROUNDS` | no | Defaults: development, 5000, 7d, 12 |
 | `SMTP_HOST/PORT/SECURE/USER/PASS/FROM` | no | Password-reset email. **If SMTP_HOST is empty in development the reset link is printed to the server console only** (never returned by the API). In production without SMTP, no link is exposed anywhere. |
-| `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | no | Server-side image uploads. If empty, uploads are disabled: the API answers `503 UPLOADS_NOT_CONFIGURED`, the UI says photos cannot be attached, and no placeholder is ever stored as an "uploaded" image. Partial configuration is rejected at startup. |
+| `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | no | Server-side image uploads. Development defaults to persistent files in `server/storage/uploads`. Production uses authenticated Cloudinary assets or a persistent volume with `ALLOW_LOCAL_UPLOADS=true` and `UPLOAD_DIR`. Partial configuration is rejected at startup. |
 | `SERVE_CLIENT`, `TRUST_PROXY` | no | Serve `frontend/dist` from the API (single-service hosting) |
 | `TEST_MONGODB_URI` | no | Test database (default `mongodb://127.0.0.1:27017/safebite_test`) |
 
 Frontend (optional) `frontend/.env`: `VITE_API_URL` — only when the API is on a different origin.
 
-## 8. Demo credentials — DEVELOPMENT ONLY
-Created by `npm --prefix server run seed`. **Never deploy with these.** The seed script refuses to run when `NODE_ENV=production`.
+## 8. Illustrative demo accounts
 
-| Role | Email | Password |
-|---|---|---|
-| Admin | admin@safebite.demo | Admin@12345 |
-| Consumer | consumer@safebite.demo | User@12345 |
-| Restaurant (prefix ABC) | restaurant@safebite.demo | Rest@12345 |
-| Officer (Zone 1 primary) | officer1@safebite.demo | Officer@12345 |
+The seed creates one initial administrator, a consumer, a central officer, and a restaurant with a manager and two officers in each of seven Karnataka regions. Each new account receives a different random password, printed once to the local terminal. Rerunning the seed preserves existing credentials and routing rules. Use password reset for an existing account.
 
-Other officers: `officer2..4`, `backup1..4`, `central` @safebite.demo (same password). Demo restaurants: ABC, GHI, MNO.
-Real administrators: `set ADMIN_EMAIL=you@x.com` / `set ADMIN_PASSWORD=...` then `npm --prefix server run create-admin` (PowerShell: `$env:ADMIN_EMAIL="..."`).
+For the Bengaluru Urban demonstration, sign in as `consumer@safebite.demo` and submit a complaint against ABC with an incident time and a photo. Sign in as `primary-abc@safebite.demo`, record an inspection and request corrective action. Use `restaurant@safebite.demo` to respond with evidence. The officer can review, resolve and download the report. Use `admin@safebite.demo` to inspect assignments and audit history. In production, use `npm --prefix server run create-admin` with ADMIN_EMAIL, ADMIN_NAME and ADMIN_PASSWORD set locally.
 
 ## 9. Tests
 ```powershell
@@ -190,8 +188,12 @@ JWT (HS256, 7 d) with revocation after password change; bcrypt; helmet; CORS all
 
 ## 14. Limitations and future work
 * Browser-level (Cloudinary live upload, real SMTP, cross-browser, accessibility audit) checks were **not executed** in the build environment — see `docs/TEST-REPORT.md`.
-* Queue dispatch is manual (admin button) and capacity checks are not atomic under heavy concurrency.
+* New complaints and admin dispatch both process the priority queue. Run one API process for this academic deployment. Multiple replicas need shared assignment coordination.
 * Aging applies only to complaints waiting in the queue.
 * Keyword classification is rule-based (no ML); the legacy prototype's category list is preserved.
 * JWT in localStorage; no refresh tokens, 2FA or per-IP lockout beyond rate limiting.
 * Future: officer calendar/geo routing, SLA escalation emails, ML classifier, audit export, i18n.
+
+## Team contributions
+
+Start from the feature branch above. Create a topic branch with `git switch -c feature/your-change`. Keep local environment files, seed output and uploaded photos out of source control. Run both test suites with a local MongoDB service and run the frontend build. Commit the related changes together, push the topic branch to your writable remote and open a pull request. Document any API contract changes in `docs/API.md`. The test runner creates and clears its own named test databases, so use a dedicated test MongoDB instance.

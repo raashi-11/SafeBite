@@ -64,7 +64,8 @@ describe('notifications (MongoDB + Socket.IO)', { skip: up ? false : 'MongoDB no
     const r = await a.post('/api/complaints', body(abc.restaurant, { description: 'Hair found in the pasta dish' }), c1.token);
     const id = r.body.complaint._id;
     await a.patch(`/api/complaints/${id}/response`, { response: 'We are investigating this.' }, abc.owner.token);
-    await a.patch(`/api/complaints/${id}/status`, { status: 'Resolved', note: 'Verified and closed' }, off.token);
+    assert.equal((await a.post(`/api/complaints/${id}/inspections`, { findings: 'Verified the corrective changes' }, off.token)).status, 201);
+    assert.equal((await a.patch(`/api/complaints/${id}/status`, { status: 'Resolved', note: 'Verified and closed' }, off.token)).status, 200);
     const titles = (await Notification.find({ user: c1.user._id })).map((n) => n.title);
     for (const t of ['Complaint assigned', 'Restaurant response received', 'Complaint updated']) assert.ok(titles.includes(t), t);
     assert.ok(await Notification.exists({ user: off.user._id, title: 'Restaurant responded' }));

@@ -1,8 +1,14 @@
+import { v2 as cloudinary } from 'cloudinary';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { HttpError } from '../utils/http.js';
 
 const cfg = () => ({ cloud: process.env.CLOUDINARY_CLOUD_NAME, key: process.env.CLOUDINARY_API_KEY, secret: process.env.CLOUDINARY_API_SECRET });
-export const uploadsConfigured = () => { const c = cfg(); return !!(c.cloud && c.key && c.secret); };
+export const cloudinaryConfigured = () => { const c = cfg(); return !!(c.cloud && c.key && c.secret); };
+export const localUploadDir = () => path.resolve(process.env.UPLOAD_DIR || fileURLToPath(new URL('../storage/uploads', import.meta.url)));
+export const uploadsConfigured = () => cloudinaryConfigured() || process.env.NODE_ENV !== 'production' || process.env.ALLOW_LOCAL_UPLOADS === 'true';
 export const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -15,28 +21,43 @@ export function sniffImage(buf) {
 }
 
 export function isTrustedImageUrl(u) {
-  if (!uploadsConfigured() || typeof u !== 'string' || u.length > 500) return false;
+  if (!cloudinaryConfigured() || typeof u !== 'string' || u.length > 500) return false;
   try {
     const x = new URL(u);
     return x.protocol === 'https:' && x.hostname === 'res.cloudinary.com' && x.pathname.startsWith(`/${cfg().cloud}/`);
   } catch { return false; }
 }
 
-async function cloudinaryUpload(file, folder) {
+function cloudOptions() {
   const { cloud, key, secret } = cfg();
-  const timestamp = Math.floor(Date.now() / 1000);
-  const params = { folder, timestamp };
-  const toSign = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&');
-  const signature = crypto.createHash('sha1').update(toSign + secret).digest('hex');
-  const form = new FormData();
-  form.append('file', new Blob([file.buffer], { type: file.mimetype }), 'upload');
-  form.append('api_key', key); form.append('timestamp', String(timestamp)); form.append('folder', folder); form.append('signature', signature);
-  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/image/upload`, { method: 'POST', body: form });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.secure_url) throw new HttpError(502, 'Image storage rejected the upload');
-  return { url: body.secure_url, publicId: body.public_id };
+  return { cloud_name: cloud, api_key: key, api_secret: secret, secure: true, type: 'authenticated' };
 }
 
-let uploader = cloudinaryUpload;
-export const setUploader = (fn) => { uploader = fn || cloudinaryUpload; }; // test hook
+async function cloudinaryUpload(file, folder) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({ ...cloudOptions(), folder }, (error, result) => {
+      if (error) return reject(new HttpError(502, 'Image storage rejected the upload'));
+      resolve({ publicId: result.public_id, format: result.format });
+    });
+    stream.end(file.buffer);
+  });
+}
+
+export async function cloudBytes(file) {
+  const url = cloudinary.url(file.publicId, { ...cloudOptions(), sign_url: true, format: file.format });
+  const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new HttpError(502, 'Evidence storage is unavailable');
+  return Buffer.from(await response.arrayBuffer());
+}
+
+async function storageUpload(file, folder) {
+  if (cloudinaryConfigured()) return cloudinaryUpload(file, folder);
+  if (!uploadsConfigured()) throw new HttpError(503, 'Configure Cloudinary or persistent local upload storage');
+  const filename = `${crypto.randomUUID()}.${{ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[file.mimetype]}`;
+  await mkdir(localUploadDir(), { recursive: true });
+  await writeFile(path.join(localUploadDir(), filename), file.buffer, { flag: 'wx', mode: 0o600 });
+  return { filename };
+}
+let uploader = storageUpload;
+export const setUploader = (fn) => { uploader = fn || storageUpload; }; // test hook
 export const uploadImage = (file, folder) => uploader(file, folder);

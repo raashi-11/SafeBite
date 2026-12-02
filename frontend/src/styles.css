@@ -95,3 +95,5 @@ input:focus,select:focus,textarea:focus{border-color:var(--g500);outline:3px sol
  .scrim{display:block;position:fixed;inset:0;background:rgba(20,30,26,.4);z-index:30}.content{padding:1rem}.topbar{padding:.6rem 1rem}
  .auth-wrap{grid-template-columns:1fr}.auth-side{padding:1.5rem}.grid-2{grid-template-columns:1fr}.kv{grid-template-columns:1fr}.kv dt{margin-top:.4rem}
 }
+
+.st-awaiting-restaurant-response{background:#fff0cf;color:#805000}.st-under-review{background:#e9e5fb;color:#43359e}.st-escalated{background:#fbe5e2;color:#9d2a1d}

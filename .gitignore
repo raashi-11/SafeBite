@@ -12,6 +12,8 @@ dist/
 build/
 coverage/
 
+server/storage/
+
 # Logs
 *.log
 

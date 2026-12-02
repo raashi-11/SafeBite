@@ -5,7 +5,20 @@ import { api, errMsg, downloadReport } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Alert, Button, Card, CATEGORIES, ConfirmDialog, Empty, ErrorBox, Field, PageHeader, Pagination, PriorityBadge, Skeleton, STATUSES, StatusBadge, fmtDate, isOverdue, useDebounced, useFetch, useToast } from '../ui.jsx';
 
-/* ---------- image uploader (only active when the server has Cloudinary configured) ---------- */
+function EvidenceImage({ url, label }) {
+  const [src, setSrc] = useState(url.startsWith('/api/uploads/files/') ? null : url);
+  useEffect(() => {
+    if (!url.startsWith('/api/uploads/files/')) { setSrc(url); return; }
+    let disposed = false, blobUrl;
+    api.get(url.slice(4), { responseType: 'blob' }).then(({ data }) => {
+      if (!disposed) { blobUrl = URL.createObjectURL(data); setSrc(blobUrl); }
+    }).catch(() => setSrc(null));
+    return () => { disposed = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
+  }, [url]);
+  return src ? <a href={src} target="_blank" rel="noreferrer noopener"><img src={src} alt={label} /></a> : <span className="hint">Image unavailable</span>;
+}
+
+/* ---------- image uploader ---------- */
 let uploadStatus = null;
 export function ImageUploader({ purpose, value, onChange }) {
   const [enabled, setEnabled] = useState(uploadStatus);
@@ -15,6 +28,7 @@ export function ImageUploader({ purpose, value, onChange }) {
   if (!enabled) return <p className="hint">Image uploads are not configured on this server, so photos cannot be attached.</p>;
   const pick = async (e) => {
     const files = [...e.target.files]; e.target.value = ''; if (!files.length) return;
+    if (files.some(f => f.size > 5 * 1024 * 1024)) return toast.error('Each image must be at most 5 MB');
     if (value.length + files.length > 5) return toast.error('You can attach at most 5 images');
     const fd = new FormData(); files.forEach((f) => fd.append('files', f));
     setBusy(true);
@@ -25,11 +39,11 @@ export function ImageUploader({ purpose, value, onChange }) {
     <div className="uploader">
       <label className="btn btn-secondary btn-sm"><Upload size={16} />{busy ? 'Uploading...' : 'Attach images'}<input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onChange={pick} disabled={busy} /></label>
       <small className="hint">JPEG, PNG or WebP, up to 5 MB each, max 5 images</small>
-      <div className="thumbs">{value.map((u) => <span key={u} className="thumb"><img src={u} alt="Uploaded evidence" /><button type="button" aria-label="Remove image" onClick={() => onChange(value.filter((x) => x !== u))}><X size={12} /></button></span>)}</div>
+      <div className="thumbs">{value.map((u) => <span key={u} className="thumb"><EvidenceImage url={u} label="Uploaded evidence" /><button type="button" aria-label="Remove image" onClick={() => onChange(value.filter((x) => x !== u))}><X size={12} /></button></span>)}</div>
     </div>
   );
 }
-const Images = ({ urls, label }) => (urls?.length ? <div className="thumbs">{urls.map((u) => <a key={u} href={u} target="_blank" rel="noreferrer noopener"><img src={u} alt={label} /></a>)}</div> : null);
+const Images = ({ urls, label }) => (urls?.length ? <div className="thumbs">{urls.map((u) => <EvidenceImage key={u} url={u} label={label} />)}</div> : null);
 
 /* ---------- list ---------- */
 export function ComplaintList() {
@@ -85,7 +99,7 @@ export function ComplaintList() {
 export function NewComplaint() {
   const nav = useNavigate(); const toast = useToast();
   const rests = useFetch(() => api.get('/restaurants', { params: { limit: 200 } }).then((r) => r.data.items), []);
-  const [f, setF] = useState({ restaurant: '', description: '', urgency: 'Normal', manualId: false, complaintId: '' });
+  const [f, setF] = useState({ restaurant: '', description: '', urgency: 'Normal', incidentAt: '', suggestedCategory: '', manualId: false, complaintId: '' });
   const [images, setImages] = useState([]); const [err, setErr] = useState({}); const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false); const [done, setDone] = useState(null);
   const [cls, setCls] = useState(null); const [vid, setVid] = useState(null);
   const desc = useDebounced(f.description, 450), cid = useDebounced(f.complaintId, 350);
@@ -95,12 +109,13 @@ export function NewComplaint() {
   const sel = (rests.data || []).find((r) => r._id === f.restaurant);
   const submit = async (e) => {
     e.preventDefault(); const er = {};
+    if (!f.incidentAt) er.incidentAt = 'Enter the incident date and time';
     if (!f.restaurant) er.restaurant = 'Choose a restaurant'; if (f.description.trim().length < 10) er.description = 'Describe the issue in at least 10 characters';
     if (f.manualId && f.complaintId && !vid?.valid) er.complaintId = vid?.reason || 'Enter a valid complaint ID';
     setErr(er); setMsg(''); if (Object.keys(er).length) return;
     setBusy(true);
     try {
-      const body = { restaurant: f.restaurant, description: f.description.trim(), urgency: f.urgency, images }; if (f.manualId && f.complaintId) body.complaintId = f.complaintId;
+      const body = { restaurant: f.restaurant, description: f.description.trim(), urgency: f.urgency, incidentAt: f.incidentAt ? new Date(f.incidentAt).toISOString() : undefined, suggestedCategory: f.suggestedCategory || undefined, images }; if (f.manualId && f.complaintId) body.complaintId = f.complaintId;
       const { data } = await api.post('/complaints', body); setDone(data); toast.success('Complaint submitted');
     } catch (x) { setMsg(errMsg(x)); }
     setBusy(false);
@@ -109,8 +124,8 @@ export function NewComplaint() {
     const c = done.complaint, a = done.assignment;
     return (<><PageHeader title="Complaint submitted" /><Card><Alert type="success">Your complaint <strong>{c.complaintId}</strong> was received.</Alert>
       <dl className="kv"><dt>Category</dt><dd>{c.category}{c.manualReview && ' (sent for manual review)'}</dd><dt>Priority</dt><dd><PriorityBadge priority={c.priority} emergency={c.urgency === 'Emergency'} /></dd>
-        <dt>Routing</dt><dd>{a.note}{a.officer && ` (${a.officer.name})`}</dd><dt>Resolve by</dt><dd>{fmtDate(c.slaDeadline)}</dd></dl>
-      <div className="row"><Button onClick={() => nav(`/complaints/${c._id}`)}>Track this complaint</Button><Button variant="secondary" onClick={() => { setDone(null); setF({ restaurant: '', description: '', urgency: 'Normal', manualId: false, complaintId: '' }); setImages([]); }}>Submit another</Button></div></Card></>);
+        <dt>Age at last refresh</dt><dd>{Math.max(0, Math.floor((Date.now() - new Date(c.createdAt)) / 3600000))} hours</dd><dt>Incident</dt><dd>{fmtDate(c.incidentAt)}</dd><dt>Priority reason</dt><dd>{c.priorityReason || 'Category rules'}</dd><dt>Routing</dt><dd>{a.note}{a.officer && ` (${a.officer.name})`}</dd><dt>Resolve by</dt><dd>{fmtDate(c.slaDeadline)}</dd></dl>
+      <div className="row"><Button onClick={() => nav(`/complaints/${c._id}`)}>Track this complaint</Button><Button variant="secondary" onClick={() => { setDone(null); setF({ restaurant: '', description: '', urgency: 'Normal', incidentAt: '', suggestedCategory: '', manualId: false, complaintId: '' }); setImages([]); }}>Submit another</Button></div></Card></>);
   }
   return (
     <>
@@ -118,6 +133,9 @@ export function NewComplaint() {
       <Card><form onSubmit={submit} noValidate className="form-narrow">
         {msg && <Alert type="error">{msg}</Alert>}
         <Field id="rest" label="Restaurant" error={err.restaurant}>{rests.loading ? <Skeleton rows={1} /> : <select id="rest" value={f.restaurant} onChange={set('restaurant')}><option value="">Select a restaurant</option>{(rests.data || []).map((r) => <option key={r._id} value={r._id}>{r.name} ({r.prefix}){r.city ? ` - ${r.city}` : ''}</option>)}</select>}</Field>
+        {rests.error && <ErrorBox message={rests.error} onRetry={rests.reload} />}
+        <Field id="incident" label="Incident date and time" error={err.incidentAt}><input id="incident" type="datetime-local" value={f.incidentAt} onChange={set('incidentAt')} /></Field>
+        <Field id="suggested" label="Suggested category (optional)" hint="The system validates the suggestion against your description."><select id="suggested" value={f.suggestedCategory} onChange={set('suggestedCategory')}><option value="">Let the system classify</option>{CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></Field>
         <Field id="desc" label="What happened?" error={err.description} hint={`${f.description.length}/2000 characters`}><textarea id="desc" rows={5} maxLength={2000} value={f.description} onChange={set('description')} placeholder="e.g. I found a piece of glass in my soup" /></Field>
         {cls && <div className="preview" aria-live="polite"><strong>Preview:</strong> {cls.category}{cls.manualReview ? ' - will go to manual review' : ''} · <PriorityBadge priority={cls.priority} />{cls.conflict && <span className="muted"> · multiple categories matched; highest risk applies</span>}</div>}
         <fieldset className="field"><legend>Urgency</legend>
@@ -135,7 +153,7 @@ export function NewComplaint() {
 }
 
 /* ---------- detail ---------- */
-const NEXT = { Pending: ['Rejected'], Assigned: ['In Progress', 'Information Requested', 'Resolved', 'Rejected'], 'In Progress': ['Information Requested', 'Resolved', 'Rejected'], 'Information Requested': ['In Progress', 'Resolved', 'Rejected'] };
+const NEXT = { Pending: ['Rejected'], Assigned: ['In Progress', 'Information Requested', 'Resolved', 'Rejected', 'Escalated'], 'In Progress': ['Information Requested', 'Awaiting Restaurant Response', 'Resolved', 'Rejected', 'Escalated'], 'Information Requested': ['In Progress', 'Awaiting Restaurant Response', 'Resolved', 'Rejected', 'Escalated'], 'Awaiting Restaurant Response': ['In Progress', 'Escalated'], 'Under Review': ['Awaiting Restaurant Response', 'Resolved', 'Rejected', 'Escalated'], Escalated: ['In Progress', 'Rejected'] };
 
 export function ComplaintDetail() {
   const { id } = useParams(); const { user } = useAuth(); const role = user.role;
@@ -158,7 +176,7 @@ export function ComplaintDetail() {
             <dl className="kv"><dt>Restaurant</dt><dd>{c.restaurant?.name} ({c.restaurant?.prefix}){c.restaurant?.address ? `, ${c.restaurant.address}` : ''}</dd>
               {c.consumer && <><dt>Consumer</dt><dd>{c.consumer.name}{role !== 'consumer' && ` · ${c.consumer.email}`}</dd></>}
               <dt>Officer</dt><dd>{c.assignedOfficer ? `${c.assignedOfficer.name} (${c.assignedOfficer.officerCode}, ${c.assignedOfficer.zone})` : 'Not yet assigned'}</dd>
-              <dt>Routing</dt><dd>{c.assignmentNote || '-'}</dd><dt>Zone</dt><dd>{c.zone || '-'}</dd><dt>Resolve by</dt><dd>{fmtDate(c.slaDeadline)}</dd>
+              <dt>Age at last refresh</dt><dd>{Math.max(0, Math.floor((Date.now() - new Date(c.createdAt)) / 3600000))} hours</dd><dt>Incident</dt><dd>{fmtDate(c.incidentAt)}</dd><dt>Priority reason</dt><dd>{c.priorityReason || 'Category rules'}</dd><dt>Routing</dt><dd>{c.assignmentNote || '-'}</dd><dt>Zone</dt><dd>{c.zone || '-'}</dd><dt>Resolve by</dt><dd>{fmtDate(c.slaDeadline)}</dd>
               {c.resolutionNote && <><dt>Resolution</dt><dd>{c.resolutionNote}</dd></>}</dl>
           </Card>
           {(c.restaurantResponse || c.correctiveAction) && <Card title="Restaurant response"><p className="pre">{c.restaurantResponse}</p>{c.correctiveAction && <><h3 className="sub">Corrective action</h3><p className="pre">{c.correctiveAction}</p></>}<Images urls={c.correctiveEvidence} label="Corrective evidence" /><small className="muted">{fmtDate(c.respondedAt)}</small></Card>}
@@ -170,10 +188,13 @@ export function ComplaintDetail() {
           {c.feedback?.rating && <Card title="Consumer feedback"><p>{'★'.repeat(c.feedback.rating)}{'☆'.repeat(5 - c.feedback.rating)} ({c.feedback.rating}/5)</p>{c.feedback.comment && <p className="pre">{c.feedback.comment}</p>}</Card>}
         </div>
         <div className="stack">
-          {(role === 'officer' || role === 'admin') && open && <StatusForm c={c} onDone={reload} />}
-          {(role === 'officer' || role === 'admin') && ['Assigned', 'In Progress', 'Information Requested'].includes(c.status) && <InspectionForm c={c} onDone={reload} />}
+          {(role === 'admin' || (role === 'officer' && c.status !== 'Escalated')) && open && <StatusForm c={c} onDone={reload} />}
+          {(role === 'officer' || role === 'admin') && ['Assigned', 'In Progress', 'Information Requested', 'Awaiting Restaurant Response', 'Under Review'].includes(c.status) && <InspectionForm c={c} onDone={reload} />}
+          {(role === 'officer' || role === 'admin') && open && !['Pending', 'Escalated'].includes(c.status) && <InvestigationNote c={c} onDone={reload} />}
+          {(role === 'officer' || role === 'admin') && open && <PriorityForm c={c} onDone={reload} />}
+          {c.priorityHistory?.length > 0 && <Card title="Priority history"><ol className="timeline">{c.priorityHistory.map((h, i) => <li key={i}><strong>{h.from ? `P${h.from} → ` : ''}P{h.to}</strong><span>{h.reason}</span><small>{fmtDate(h.at)}</small></li>)}</ol></Card>}
           {role === 'admin' && open && <AssignForm c={c} onDone={reload} />}
-          {role === 'restaurant' && c.status !== 'Rejected' && <ResponseForm c={c} onDone={reload} />}
+          {role === 'restaurant' && open && c.status !== 'Escalated' && <ResponseForm c={c} onDone={reload} />}
           {role === 'consumer' && c.status === 'Resolved' && !c.feedback?.rating && <FeedbackForm c={c} onDone={reload} />}
           <Card title="Status history"><ol className="timeline">{[...c.history].reverse().map((h, i) => <li key={i}><StatusBadge status={h.status} /><span>{h.note}</span><small className="muted">{fmtDate(h.at)}{h.by ? ` · ${h.by.name}` : ''}</small></li>)}</ol></Card>
           {assignments?.length > 0 && <Card title="Assignment history"><ol className="timeline">{assignments.map((a) => <li key={a._id}><span className={`badge ${a.active ? 'st-resolved' : 'neutral'}`}>{a.active ? 'Current' : 'Ended'}</span><span>{a.officer?.officerCode || '-'} · {a.decision}</span><small className="muted">{fmtDate(a.createdAt)}</small></li>)}</ol></Card>}
@@ -189,19 +210,32 @@ function useAction(onDone, okMsg) {
   return { busy, msg, run };
 }
 
+function InvestigationNote({ c, onDone }) {
+  const [note, setNote] = useState('');
+  const { busy, msg, run } = useAction(onDone, 'Investigation note added');
+  return <Card title="Investigation notes"><form onSubmit={e => {
+    e.preventDefault();
+    run(() => api.post(`/complaints/${c._id}/notes`, { note }));
+  }}>
+    {msg && <Alert type="error">{msg}</Alert>}
+    <Field id="investigation-note" label="Note for the complaint history"><textarea id="investigation-note" minLength={5} maxLength={1000} required value={note} onChange={e => setNote(e.target.value)} /></Field>
+    <Button type="submit" loading={busy}>Add note</Button>
+  </form></Card>;
+}
+
 function StatusForm({ c, onDone }) {
   const options = NEXT[c.status] || []; const [status, setStatus] = useState(''); const [note, setNote] = useState(''); const [confirm, setConfirm] = useState(false); const [er, setEr] = useState('');
   const { busy, msg, run } = useAction(onDone, 'Status updated');
-  const closing = ['Resolved', 'Rejected'].includes(status);
+  const closing = ['Resolved', 'Rejected', 'Escalated', 'Awaiting Restaurant Response'].includes(status);
   const go = async () => { const ok = await run(() => api.patch(`/complaints/${c._id}/status`, { status, note })); if (ok) { setStatus(''); setNote(''); } };
-  const submit = (e) => { e.preventDefault(); setEr(''); if (!status) return setEr('Choose a new status'); if (closing && note.trim().length < 5) return setEr('A note of at least 5 characters is required to close a complaint'); closing ? setConfirm(true) : go(); };
+  const submit = (e) => { e.preventDefault(); setEr(''); if (!status) return setEr('Choose a new status'); if (closing && note.trim().length < 5) return setEr('A reason of at least 5 characters is required'); closing ? setConfirm(true) : go(); };
   return (
     <Card title="Update status"><form onSubmit={submit} noValidate>
       {(er || msg) && <Alert type="error">{er || msg}</Alert>}
       <Field id="ns" label="New status"><select id="ns" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Select...</option>{options.map((o) => <option key={o}>{o}</option>)}</select></Field>
-      <Field id="nn" label={closing ? 'Resolution note (required)' : 'Note (optional)'}><textarea id="nn" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      <Field id="nn" label={closing ? 'Reason (required)' : 'Note (optional)'}><textarea id="nn" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <Button type="submit" loading={busy}>Update status</Button>
-      {confirm && <ConfirmDialog title={`Mark as ${status}?`} message="Closed complaints cannot be changed afterwards. The consumer and restaurant will be notified." confirmLabel={`Mark ${status}`} danger={status === 'Rejected'} onConfirm={go} onClose={() => setConfirm(false)} />}
+      {confirm && <ConfirmDialog title={`Mark as ${status}?`} message="The action and your reason will be recorded. The consumer and restaurant will be notified." confirmLabel={`Mark ${status}`} danger={status === 'Rejected'} onConfirm={go} onClose={() => setConfirm(false)} />}
     </form></Card>
   );
 }
@@ -229,15 +263,16 @@ function InspectionForm({ c, onDone }) {
 }
 
 function AssignForm({ c, onDone }) {
-  const officers = useFetch(() => api.get('/admin/officers').then((r) => r.data), []); const [officer, setOfficer] = useState(''); const [er, setEr] = useState(''); const [confirm, setConfirm] = useState(false);
+  const officers = useFetch(() => api.get('/admin/officers').then((r) => r.data), []); const [officer, setOfficer] = useState(''); const [note, setNote] = useState(''); const [er, setEr] = useState(''); const [confirm, setConfirm] = useState(false);
   const { busy, msg, run } = useAction(onDone, 'Complaint assigned');
   const list = (officers.data || []).filter((o) => o.active && String(o._id) !== String(c.assignedOfficer?._id));
-  const submit = (e) => { e.preventDefault(); setEr(''); if (!officer) return setEr('Choose an officer'); c.assignedOfficer ? setConfirm(true) : go(); };
-  const go = () => run(() => api.post(`/complaints/${c._id}/assign`, { officerId: officer }));
+  const submit = (e) => { e.preventDefault(); setEr(''); if (!officer) return setEr('Choose an officer'); if (note.trim().length < 5) return setEr('Provide an assignment reason of at least 5 characters'); c.assignedOfficer ? setConfirm(true) : go(); };
+  const go = () => run(() => api.post(`/complaints/${c._id}/assign`, { officerId: officer, note }));
   return (
     <Card title={c.assignedOfficer ? 'Reassign officer' : 'Assign officer'}><form onSubmit={submit} noValidate>
       {(er || msg) && <Alert type="error">{er || msg}</Alert>}
       <Field id="ao" label="Officer"><select id="ao" value={officer} onChange={(e) => setOfficer(e.target.value)}><option value="">Select...</option>{list.map((o) => <option key={o._id} value={o._id}>{o.officerCode} - {o.name} ({o.zone}, {o.load}/{o.capacity}{o.availability ? '' : ', unavailable'})</option>)}</select></Field>
+      <Field id="assignment-reason" label="Assignment reason"><textarea id="assignment-reason" value={note} onChange={e => setNote(e.target.value)} maxLength={500} /></Field>
       <Button type="submit" variant="secondary" loading={busy}>{c.assignedOfficer ? 'Reassign' : 'Assign'}</Button>
       {confirm && <ConfirmDialog title="Reassign this complaint?" message="The current officer will lose access. Assignment history is kept." confirmLabel="Reassign" onConfirm={go} onClose={() => setConfirm(false)} />}
     </form></Card>
@@ -271,4 +306,15 @@ function FeedbackForm({ c, onDone }) {
       <Button type="submit" loading={busy}>Send feedback</Button>
     </form></Card>
   );
+}
+
+function PriorityForm({ c, onDone }) {
+  const [priority, setPriority] = useState(String(c.priority)); const [reason, setReason] = useState('');
+  const { busy, msg, run } = useAction(onDone, 'Priority updated');
+  return <Card title="Override priority"><form onSubmit={e => { e.preventDefault(); run(() => api.patch(`/complaints/${c._id}/priority`, { priority: Number(priority), reason })); }}>
+    {msg && <Alert type="error">{msg}</Alert>}
+    <Field id="override-priority" label="Priority"><select id="override-priority" value={priority} onChange={e => setPriority(e.target.value)}>{[1,2,3,4].map(p => <option key={p} value={p}>P{p}</option>)}</select></Field>
+    <Field id="priority-reason" label="Reason"><textarea id="priority-reason" required minLength={5} maxLength={1000} value={reason} onChange={e => setReason(e.target.value)} /></Field>
+    <Button type="submit" loading={busy}>Save priority override</Button>
+  </form></Card>;
 }

@@ -172,6 +172,39 @@ describe('complaint workflow, authorization and data isolation', { skip: up ? fa
     });
   });
 
+  it('records the system priority, challenges a mismatched suggestion and audits authorised overrides', async () => {
+    const incidentAt = new Date(Date.now() - 60000).toISOString();
+    const r = await create(c1.token, { incidentAt, description: 'The kitchen was dirty and a diner was hospitalized.', priority: 4, suggestedCategory: 'Service' });
+    assert.equal(r.status, 201);
+    const c = r.body.complaint;
+    assert.equal(c.category, 'Hygiene'); assert.equal(c.priority, 1); assert.match(c.priorityReason, /severe/);
+    assert.equal(c.incidentAt, incidentAt);
+    const path = `/api/complaints/${c._id}/priority`, update = { priority: 2, reason: 'Officer reviewed inspection findings' };
+    for (const u of [c1, abc.owner, other]) assert.equal((await a.patch(path, update, u.token)).status, 403);
+    assert.equal((await a.patch(path, { priority: 2 }, p1.token)).status, 400);
+    const changed = await a.patch(path, update, p1.token);
+    assert.equal(changed.status, 200);
+    assert.equal(changed.body.priorityHistory.at(-1).from, 1);
+    assert.equal(changed.body.priorityHistory.at(-1).by, String(p1.user._id));
+  });
+
+  it('tracks a corrective request, review, escalation and administrator reopening', async () => {
+    const c = (await create(c1.token, { description: 'Found glass in our lunch order today' })).body.complaint;
+    const path = `/api/complaints/${c._id}`;
+    assert.equal((await a.post(path + '/notes', { note: 'Interviewed the shift manager' }, other.token)).status, 403);
+    assert.equal((await a.post(path + '/notes', { note: 'Interviewed the shift manager' }, p1.token)).status, 201);
+    assert.equal((await a.post(path + '/inspections', { findings: 'Inspected the serving area' }, p1.token)).status, 201);
+    assert.equal((await a.patch(path + '/status', { status: 'Awaiting Restaurant Response', note: 'Document the cleanup' }, p1.token)).status, 200);
+    const response = await a.patch(path + '/response', { response: 'Cleaned the serving area' }, abc.owner.token);
+    assert.equal(response.body.status, 'Under Review');
+    assert.equal(response.body.responseHistory.length, 1);
+    assert.equal((await a.patch(path + '/status', { status: 'Escalated' }, p1.token)).status, 400);
+    assert.equal((await a.patch(path + '/status', { status: 'Escalated', note: 'Requires a second inspection' }, p1.token)).status, 200);
+    assert.equal((await a.patch(path + '/status', { status: 'In Progress' }, p1.token)).status, 403);
+    assert.equal((await a.patch(path + '/status', { status: 'In Progress' }, admin.token)).status, 200);
+    assert.ok(await Notification.exists({ user: admin.user._id, title: 'Complaint escalated' }));
+  });
+
   describe('status updates, restaurant response, inspection, feedback and PDF', () => {
     let cm, id;
     before(async () => { cm = (await create(c1.token, { description: 'Metal piece found in my curry dish' })).body.complaint; id = cm._id; });
@@ -251,7 +284,8 @@ describe('complaint workflow, authorization and data isolation', { skip: up ? fa
       assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id }, p1.token)).status, 403);
       assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: c1.user._id }, admin.token)).status, 400);
       assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: 'bad' }, admin.token)).status, 400);
-      assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id }, admin.token)).status, 200);
+      assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id }, admin.token)).status, 400);
+      assert.equal((await a.post(`/api/complaints/${x._id}/assign`, { officerId: other.user._id, note: 'Local follow-up investigation' }, admin.token)).status, 200);
       const hist = await Assignment.find({ complaint: x._id }).sort('createdAt');
       assert.equal(hist.length, 2); assert.equal(hist[0].active, false); assert.equal(hist[1].active, true); assert.equal(hist[1].decision, 'MANUAL');
       assert.equal((await a.get(`/api/complaints/${x._id}`, other.token)).status, 200);
